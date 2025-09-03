@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🌟 BlazeWave-Pulse Chat</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif; 
+            background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+            min-height: 100vh;
+            padding: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .chat-container { 
+            background: white; 
+            border-radius: 16px; 
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+            overflow: hidden; 
+            width: 100%;
+            max-width: 600px;
+            height: 700px;
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .chat-header { 
+            background: linear-gradient(135deg, #42b883 0%, #369c6f 100%);
+            color: white; 
+            padding: 20px; 
+            text-align: center;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        
+        .chat-header h2 { 
+            font-size: 1.5rem; 
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+        }
+        
+        .messages { 
+            flex: 1;
+            overflow-y: auto; 
+            padding: 16px; 
+            background: #fafafa;
+            scroll-behavior: smooth;
+        }
+        
+        .proto { 
+            margin-bottom: 12px; 
+            padding: 12px 16px; 
+            border-radius: 18px; 
+            max-width: 85%; 
+            word-wrap: break-word;
+            animation: slideIn 0.3s ease-out;
+        }
+        
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        .proto.system { 
+            background: linear-gradient(135deg, #e1f5fe 0%, #b3e5fc 100%);
+            color: #0277bd; 
+            text-align: center; 
+            margin: 12px auto;
+            border: 1px solid #81d4fa;
+        }
+        
+        .proto.user { 
+            background: linear-gradient(135deg, #42b883 0%, #369c6f 100%);
+            color: white; 
+            margin-left: auto;
+            box-shadow: 0 2px 8px rgba(66, 184, 131, 0.3);
+        }
+        
+        .proto.other { 
+            background: white;
+            color: #2c3e50; 
+            border: 1px solid #e1e8ed;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+        
+        .proto.error { 
+            background: linear-gradient(135deg, #ff5252 0%, #f44336 100%);
+            color: white; 
+            text-align: center; 
+            margin: 12px auto;
+            box-shadow: 0 2px 8px rgba(244, 67, 54, 0.3);
+        }
+        
+        .proto .time { 
+            font-size: 0.75rem; 
+            opacity: 0.7; 
+            margin-top: 6px;
+            font-weight: 500;
+        }
+        
+        .status { 
+            padding: 12px 20px; 
+            background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
+            border-top: 1px solid #dee2e6; 
+            font-size: 0.875rem; 
+            color: #6c757d;
+            font-weight: 500;
+        }
+        
+        .input-area { 
+            padding: 20px; 
+            display: flex; 
+            gap: 12px;
+            background: white;
+            border-top: 1px solid #e9ecef;
+        }
+        
+        .input-area input { 
+            flex: 1; 
+            padding: 14px 16px; 
+            border: 2px solid #e1e8ed; 
+            border-radius: 25px; 
+            font-size: 14px;
+            transition: all 0.2s ease;
+            outline: none;
+        }
+        
+        .input-area input:focus { 
+            border-color: #42b883;
+            box-shadow: 0 0 0 3px rgba(66, 184, 131, 0.1);
+        }
+        
+        .input-area button { 
+            padding: 14px 24px; 
+            background: linear-gradient(135deg, #42b883 0%, #369c6f 100%);
+            color: white; 
+            border: none; 
+            border-radius: 25px; 
+            cursor: pointer; 
+            font-size: 14px;
+            font-weight: 600;
+            transition: all 0.2s ease;
+            min-width: 80px;
+        }
+        
+        .input-area button:hover:not(:disabled) { 
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(66, 184, 131, 0.4);
+        }
+        
+        .input-area button:active:not(:disabled) { 
+            transform: translateY(0);
+        }
+        
+        .input-area button:disabled { 
+            background: #95a5a6; 
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+        
+        .connected { color: #42b883; font-weight: 600; }
+        .disconnected { color: #e74c3c; font-weight: 600; }
+        
+        /* Scrollbar styles */
+        .messages::-webkit-scrollbar { width: 6px; }
+        .messages::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 3px; }
+        .messages::-webkit-scrollbar-thumb { background: #42b883; border-radius: 3px; }
+        .messages::-webkit-scrollbar-thumb:hover { background: #369c6f; }
+    </style>
+</head>
+<body>
+    <div class="chat-container">
+        <div class="chat-header">
+            <h2>BlazeWave-Pulse Chat</h2>
+        </div>
+        <div class="messages" id="messages"></div>
+        <div class="status" id="status">
+            <span id="connectionStatus">Connecting...</span>
+        </div>
+        <div class="input-area">
+            <input type="text" id="messageInput" placeholder="Type your proto and press Enter..." disabled>
+            <button id="sendButton" disabled>Send</button>
+        </div>
+    </div>
+    <script>
+    // Protocol constants
+    const OPS = { JOIN: 0, MESSAGE: 1, SYSTEM: 2, LEAVE: 3, ERROR: 99 };
+    
+    // Binary proto protocol constants
+    const PROTO_PACK_SIZE = 4;
+    const PROTO_HEADER_SIZE = 2;
+    const PROTO_VER_SIZE = 2;
+    const PROTO_OP_SIZE = 4;
+    const PROTO_SEQ_SIZE = 4;
+    const PROTO_RAW_HEADER_SIZE = PROTO_PACK_SIZE + PROTO_HEADER_SIZE + PROTO_VER_SIZE + PROTO_OP_SIZE + PROTO_SEQ_SIZE;
+    
+    // DOM elements and state
+    const elements = {
+        messages: document.getElementById('messages'),
+        input: document.getElementById('messageInput'),
+        button: document.getElementById('sendButton'),
+        status: document.getElementById('connectionStatus')
+    };
+    
+    let ws, username, isConnected = false;
+
+    // Binary proto encoding/decoding functions
+    const encodeBinaryMessage = (version, operation, sequence, body) => {
+        const bodyBytes = new TextEncoder().encode(body);
+        const packLen = PROTO_RAW_HEADER_SIZE + bodyBytes.length;
+        const buffer = new ArrayBuffer(packLen);
+        const view = new DataView(buffer);
+        
+        // Write header (Big Endian)
+        view.setUint32(0, packLen, false); // packLen
+        view.setUint16(4, PROTO_RAW_HEADER_SIZE, false); // headerLen
+        view.setUint16(6, version, false); // version
+        view.setUint32(8, operation, false); // operation
+        view.setUint32(12, sequence, false); // sequence
+        
+        // Write body
+        const bodyView = new Uint8Array(buffer, PROTO_RAW_HEADER_SIZE);
+        bodyView.set(bodyBytes);
+        
+        return buffer;
+    };
+
+    const decodeBinaryMessage = (buffer) => {
+        console.log('Decoding buffer of size:', buffer.byteLength);
+        
+        if (buffer.byteLength < PROTO_RAW_HEADER_SIZE) {
+            throw new Error(`Buffer too small: ${buffer.byteLength} < ${PROTO_RAW_HEADER_SIZE}`);
+        }
+        
+        const view = new DataView(buffer);
+        
+        const packLen = view.getUint32(0, false);
+        const headerLen = view.getUint16(4, false);
+        const version = view.getUint16(6, false);
+        const operation = view.getUint32(8, false);
+        const sequence = view.getUint32(12, false);
+        
+        console.log('Decoded header:', { packLen, headerLen, version, operation, sequence });
+        
+        if (headerLen !== PROTO_RAW_HEADER_SIZE) {
+            throw new Error(`Invalid header length: ${headerLen} != ${PROTO_RAW_HEADER_SIZE}`);
+        }
+        
+        if (packLen < 0 || packLen > buffer.byteLength) {
+            throw new Error(`Invalid pack length: ${packLen}`);
+        }
+        
+        let body = null;
+        if (packLen > PROTO_RAW_HEADER_SIZE) {
+            const bodyBytes = new Uint8Array(buffer, PROTO_RAW_HEADER_SIZE, packLen - PROTO_RAW_HEADER_SIZE);
+            body = new TextDecoder().decode(bodyBytes);
+        }
+        
+        return { version, operation, sequence, body };
+    };
+
+    // Utility functions
+    const randomUsername = () => {
+        const adj = ['Happy','Clever','Brave','Wise','Swift','Bright','Calm','Eager','Friendly','Gentle'];
+        const nouns = ['Panda','Tiger','Eagle','Dolphin','Lion','Wolf','Bear','Fox','Cat','Dog'];
+        return adj[Math.floor(Math.random()*adj.length)] + 
+               nouns[Math.floor(Math.random()*nouns.length)] + 
+               Math.floor(Math.random()*1000);
+    };
+
+    const updateStatus = (msg, cls = '') => {
+        elements.status.textContent = msg;
+        elements.status.className = cls;
+    };
+
+    const addMessage = (content, type = 'system', time = new Date().toLocaleTimeString(), user = '') => {
+        const div = document.createElement('div');
+        div.className = `proto ${type}`;
+        const html = type === 'user' ? `<strong>You</strong>: ${content}` :
+                     type === 'other' ? `<strong>${user||'Unknown'}</strong>: ${content}` : content;
+        div.innerHTML = `${html}<div class="time">${time}</div>`;
+        elements.messages.appendChild(div);
+        elements.messages.scrollTop = elements.messages.scrollHeight;
+    };
+
+    const handleDecodedMessage = (msg) => {
+        let content = null;
+        if (msg.body) {
+            try {
+                content = JSON.parse(msg.body);
+            } catch (e) {
+                content = { content: msg.body, time: new Date().toLocaleTimeString() };
+            }
+        }
+        
+        switch (msg.operation) {
+            case OPS.MESSAGE:
+                addMessage(content.content, content.user === username ? 'user' : 'other', content.time, content.user);
+                break;
+            case OPS.JOIN:
+                addMessage(content.content, 'system', content.time);
+                break;
+            case OPS.SYSTEM:
+                addMessage(content.content, 'system', content.time);
+                break;
+            case OPS.LEAVE:
+                addMessage(content.content, 'system', content.time);
+                break;
+            case OPS.ERROR:
+                addMessage(content.content, 'error', content.time);
+                break;
+            default:
+                addMessage(`Unknown operation: ${msg.operation}`, 'system');
+        }
+    };
+
+    const connect = () => {
+        const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`;
+        ws = new WebSocket(wsUrl);
+        
+        ws.onopen = () => {
+            isConnected = true;
+            updateStatus('Connected', 'connected');
+            addMessage('Connected to chat server');
+            username = randomUsername();
+            addMessage(`Your username: ${username}`, 'system');
+            
+            // Send binary proto for user join
+            const joinBuffer = encodeBinaryMessage(1, OPS.JOIN, Date.now()/1000|0, username);
+            ws.send(joinBuffer);
+            elements.input.disabled = elements.button.disabled = false;
+        };
+        
+        ws.onmessage = (event) => {
+            try {
+                // Ensure we have an ArrayBuffer
+                let data = event.data;
+                if (data instanceof Blob) {
+                    data.arrayBuffer().then(buffer => {
+                        const msg = decodeBinaryMessage(buffer);
+                        console.log('Received message:', msg);
+                        handleDecodedMessage(msg);
+                    }).catch(e => {
+                        console.error('Blob conversion error:', e);
+                        addMessage('Message conversion error', 'error');
+                    });
+                    return;
+                } else if (!(data instanceof ArrayBuffer)) {
+                    console.error('Unexpected data type:', typeof data, data);
+                    addMessage('Unexpected message format', 'error');
+                    return;
+                }
+                
+                const msg = decodeBinaryMessage(data);
+                console.log('Received message:', msg);
+                handleDecodedMessage(msg);
+            } catch (e) {
+                console.error('Message parse error:', e);
+                addMessage('Message parse error: ' + e.message, 'error');
+            }
+        };
+        
+        ws.onclose = ({code}) => {
+            isConnected = false;
+            updateStatus('Disconnected', 'disconnected');
+            addMessage(`Disconnected (code: ${code})`);
+            elements.input.disabled = elements.button.disabled = true;
+            
+            if (code !== 1000) {
+                addMessage('Reconnecting in 3s...', 'system');
+                setTimeout(connect, 3000);
+            }
+        };
+        
+        ws.onerror = () => {
+            updateStatus('Connection error', 'disconnected');
+            addMessage('Connection error', 'error');
+        };
+    };
+
+    const sendMessage = () => {
+        const msg = elements.input.value.trim();
+        if (!isConnected || !msg) return;
+        
+        elements.input.value = '';
+        const chatMsg = { content: msg, user: username, time: new Date().toLocaleTimeString() };
+        const messageBuffer = encodeBinaryMessage(1, OPS.MESSAGE, Date.now()/1000|0, JSON.stringify(chatMsg));
+        ws.send(messageBuffer);
+    };
+
+    // Event listeners
+    elements.button.addEventListener('click', sendMessage);
+    elements.input.addEventListener('keydown', e => e.key === 'Enter' && !e.isComposing && sendMessage());
+    
+    // Initialize
+    connect();
+    </script>
+</body>
+</html> 

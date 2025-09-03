@@ -1,0 +1,31 @@
+# Test and benchmark output directories
+scripts/out/
+
+# Coverage files
+*.out
+*.prof
+
+# IDE files
+.idea/
+*.swp
+*.swo
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Binary files
+blazewave-pulse
+*.exe
+
+# Test binary file
+blazewave-pulse.test

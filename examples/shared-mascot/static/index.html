@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🦫 BlazeWave-Pulse Shared Mascot</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+            background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #42b883 0%, #369c6f 100%);
+            color: white;
+            padding: 20px;
+            text-align: center;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 1000;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+
+        .header h1 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+
+        .header p {
+            font-size: 0.875rem;
+            opacity: 0.9;
+        }
+
+        .workspace {
+            position: absolute;
+            top: 100px;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: radial-gradient(circle at 50% 50%, rgba(66, 184, 131, 0.05) 0%, transparent 50%),
+                        linear-gradient(45deg, rgba(66, 184, 131, 0.02) 25%, transparent 25%),
+                        linear-gradient(-45deg, rgba(66, 184, 131, 0.02) 25%, transparent 25%);
+            background-size: 100px 100px, 20px 20px, 20px 20px;
+            cursor: crosshair;
+            overflow: hidden;
+        }
+
+        .mascot {
+            position: absolute;
+            border-radius: 16px;
+            box-shadow: 0 8px 32px rgba(66, 184, 131, 0.3);
+            cursor: grab;
+            transition: transform 0.1s ease-out;
+            border: 3px solid rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(10px);
+        }
+
+        .mascot:hover {
+            transform: scale(1.05);
+            box-shadow: 0 12px 40px rgba(66, 184, 131, 0.4);
+        }
+
+        .mascot:active {
+            cursor: grabbing;
+            transform: scale(1.1);
+        }
+
+        .mascot.dragging {
+            transition: none;
+            z-index: 1000;
+            transform: scale(1.15);
+            box-shadow: 0 20px 60px rgba(66, 184, 131, 0.5);
+        }
+
+        .sidebar {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            width: 280px;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 16px;
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
+            padding: 20px;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+
+        .status {
+            padding: 12px 16px;
+            border-radius: 12px;
+            margin-bottom: 16px;
+            font-size: 0.875rem;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .status.connected {
+            background: linear-gradient(135deg, #d4edda 0%, #c3e6cb 100%);
+            color: #155724;
+            border: 1px solid #42b883;
+        }
+
+        .status.disconnected {
+            background: linear-gradient(135deg, #f8d7da 0%, #f1b2b7 100%);
+            color: #721c24;
+            border: 1px solid #dc3545;
+        }
+
+        .section {
+            margin-bottom: 20px;
+        }
+
+        .section h3 {
+            font-size: 0.875rem;
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .user-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .user-item {
+            background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
+            border-radius: 8px;
+            padding: 8px 12px;
+            font-size: 0.8rem;
+            color: #495057;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+
+        .btn {
+            background: linear-gradient(135deg, #42b883 0%, #369c6f 100%);
+            color: white;
+            border: none;
+            padding: 12px 16px;
+            border-radius: 10px;
+            cursor: pointer;
+            font-size: 0.8rem;
+            font-weight: 600;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+
+        .btn:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(66, 184, 131, 0.4);
+        }
+
+        .btn:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        .btn:disabled {
+            background: #95a5a6;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+
+        .btn.follow {
+            grid-column: 1 / -1;
+            background: linear-gradient(135deg, #28a745 0%, #20c997 100%);
+        }
+
+        .btn.follow.off {
+            background: linear-gradient(135deg, #6c757d 0%, #495057 100%);
+        }
+
+        .position-info {
+            background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
+            border: 1px solid #42b883;
+            border-radius: 12px;
+            padding: 12px;
+            font-size: 0.8rem;
+            font-family: 'SF Mono', Monaco, monospace;
+            color: #1565c0;
+        }
+
+        .position-info strong {
+            color: #42b883;
+        }
+
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+        }
+
+        @media (max-width: 768px) {
+            .sidebar {
+                position: relative;
+                width: auto;
+                margin: 20px;
+                bottom: auto;
+                right: auto;
+            }
+            
+            .workspace {
+                height: 50vh;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🦫 BlazeWave-Pulse Shared Mascot</h1>
+        <p>🎯 Multi-user real-time mascot control - Move your mouse to control the mascot!</p>
+    </div>
+    
+    <div class="workspace" id="workspace">
+        <img id="mascot" src="https://upload.wikimedia.org/wikipedia/commons/2/23/Golang.png" 
+             alt="Go Mascot" class="mascot" draggable="true">
+    </div>
+
+    <div class="sidebar">
+        <div class="status" id="connectionStatus">
+            🔄 Connecting...
+        </div>
+        
+        <div class="status connected" id="controlStatus">
+            🎯 Control: Active
+        </div>
+
+        <div class="section">
+            <h3>👥 Users Online</h3>
+            <div class="user-list" id="usersList">
+                <div class="user-item">No users connected</div>
+            </div>
+        </div>
+
+        <div class="section">
+            <h3>🎮 Controls</h3>
+            <div class="controls">
+                <button class="btn" id="resetBtn">🏠 Reset</button>
+                <button class="btn" id="centerBtn">🎯 Center</button>
+                <button class="btn" id="randomBtn">🎲 Random</button>
+                <button class="btn follow" id="followBtn">🖱️ Follow: ON</button>
+            </div>
+        </div>
+
+        <div class="position-info">
+            <strong>Position:</strong><br>
+            X: <span id="posX">100.0</span><br>
+            Y: <span id="posY">100.0</span>
+        </div>
+    </div>
+
+    <script>
+    const OPS = {
+        USER_REGISTER: 0,
+        MASCOT_MOVE: 1,
+        MASCOT_POSITION: 2,
+        USER_JOINED: 3,
+        USER_LEFT: 4,
+        USERS_LIST: 5
+    };
+
+    // Binary proto protocol constants
+    const PROTO_PACK_SIZE = 4;
+    const PROTO_HEADER_SIZE = 2;
+    const PROTO_VER_SIZE = 2;
+    const PROTO_OP_SIZE = 4;
+    const PROTO_SEQ_SIZE = 4;
+    const PROTO_RAW_HEADER_SIZE = PROTO_PACK_SIZE + PROTO_HEADER_SIZE + PROTO_VER_SIZE + PROTO_OP_SIZE + PROTO_SEQ_SIZE;
+
+    // Binary proto encoding/decoding functions
+    const encodeBinaryMessage = (version, operation, sequence, body) => {
+        const bodyBytes = new TextEncoder().encode(body);
+        const packLen = PROTO_RAW_HEADER_SIZE + bodyBytes.length;
+        const buffer = new ArrayBuffer(packLen);
+        const view = new DataView(buffer);
+        
+        // Write header (Big Endian)
+        view.setUint32(0, packLen, false); // packLen
+        view.setUint16(4, PROTO_RAW_HEADER_SIZE, false); // headerLen
+        view.setUint16(6, version, false); // version
+        view.setUint32(8, operation, false); // operation
+        view.setUint32(12, sequence, false); // sequence
+        
+        // Write body
+        const bodyView = new Uint8Array(buffer, PROTO_RAW_HEADER_SIZE);
+        bodyView.set(bodyBytes);
+        
+        return buffer;
+    };
+
+    const decodeBinaryMessage = (buffer) => {
+        console.log('Decoding buffer of size:', buffer.byteLength);
+        
+        if (buffer.byteLength < PROTO_RAW_HEADER_SIZE) {
+            throw new Error(`Buffer too small: ${buffer.byteLength} < ${PROTO_RAW_HEADER_SIZE}`);
+        }
+        
+        const view = new DataView(buffer);
+        
+        const packLen = view.getUint32(0, false);
+        const headerLen = view.getUint16(4, false);
+        const version = view.getUint16(6, false);
+        const operation = view.getUint32(8, false);
+        const sequence = view.getUint32(12, false);
+        
+        console.log('Decoded header:', { packLen, headerLen, version, operation, sequence });
+        
+        if (headerLen !== PROTO_RAW_HEADER_SIZE) {
+            throw new Error(`Invalid header length: ${headerLen} != ${PROTO_RAW_HEADER_SIZE}`);
+        }
+        
+        if (packLen < 0 || packLen > buffer.byteLength) {
+            throw new Error(`Invalid pack length: ${packLen}`);
+        }
+        
+        let body = null;
+        if (packLen > PROTO_RAW_HEADER_SIZE) {
+            const bodyBytes = new Uint8Array(buffer, PROTO_RAW_HEADER_SIZE, packLen - PROTO_RAW_HEADER_SIZE);
+            body = new TextDecoder().decode(bodyBytes);
+        }
+        
+        return { version, operation, sequence, body };
+    };
+
+    const state = {
+        ws: null,
+        isConnected: false,
+        userId: '',
+        isDragging: false,
+        dragOffset: { x: 0, y: 0 },
+        currentPosition: { x: 100, y: 100 },
+        connectedUsers: new Set(),
+        followMouse: true,
+        mousePosition: { x: 0, y: 0 },
+        followInterval: null,
+        isWindowActive: true,
+        mascotSize: { width: 0, height: 0 }, // Will be updated to actual size after image loads
+        lastSentPosition: { x: 100, y: 100 },
+        sendTimeout: null
+    };
+
+    const elements = {
+        workspace: document.getElementById('workspace'),
+        mascot: document.getElementById('mascot'),
+        connectionStatus: document.getElementById('connectionStatus'),
+        controlStatus: document.getElementById('controlStatus'),
+        usersList: document.getElementById('usersList'),
+        posX: document.getElementById('posX'),
+        posY: document.getElementById('posY'),
+        resetBtn: document.getElementById('resetBtn'),
+        centerBtn: document.getElementById('centerBtn'),
+        randomBtn: document.getElementById('randomBtn'),
+        followBtn: document.getElementById('followBtn')
+    };
+
+    const generateUserId = () => {
+        const adj = ['Happy','Clever','Brave','Wise','Swift','Bright','Calm','Eager','Friendly','Gentle'];
+        const nouns = ['Panda','Tiger','Eagle','Dolphin','Lion','Wolf','Bear','Fox','Cat','Dog'];
+        return adj[Math.floor(Math.random()*adj.length)] + 
+               nouns[Math.floor(Math.random()*nouns.length)] + 
+               Math.floor(Math.random()*1000);
+    };
+
+    const updateStatus = (proto, className) => {
+        elements.connectionStatus.innerHTML = `${className === 'connected' ? '✅' : '❌'} ${proto}`;
+        elements.connectionStatus.className = `status ${className}`;
+    };
+
+    const updateControlStatus = () => {
+        if (state.isWindowActive) {
+            elements.controlStatus.innerHTML = `🎯 Control: Active (${state.userId})`;
+            elements.controlStatus.className = 'status connected';
+            elements.controlStatus.style.animation = 'pulse 0.5s ease-in-out';
+            setTimeout(() => elements.controlStatus.style.animation = '', 500);
+        } else {
+            elements.controlStatus.innerHTML = '⏸️ Control: Inactive - Click to take control';
+            elements.controlStatus.className = 'status disconnected';
+        }
+    };
+
+    const updateUsersList = () => {
+        if (state.connectedUsers.size === 0) {
+            elements.usersList.innerHTML = '<div class="user-item">No users connected</div>';
+        } else {
+            elements.usersList.innerHTML = '';
+            state.connectedUsers.forEach(user => {
+                const userItem = document.createElement('div');
+                userItem.className = 'user-item';
+                userItem.innerHTML = `👤 ${user}`;
+                elements.usersList.appendChild(userItem);
+            });
+        }
+    };
+
+    const updatePositionDisplay = () => {
+        elements.posX.textContent = state.currentPosition.x.toFixed(1);
+        elements.posY.textContent = state.currentPosition.y.toFixed(1);
+    };
+
+    const moveImageTo = (x, y) => {
+        state.currentPosition = { x, y };
+        elements.mascot.style.left = x + 'px';
+        elements.mascot.style.top = y + 'px';
+        updatePositionDisplay();
+    };
+
+    const sendMessage = (operation, data) => {
+        if (!state.isConnected || !state.ws) return;
+        const messageBuffer = encodeBinaryMessage(1, operation, Date.now()/1000|0, JSON.stringify(data));
+        state.ws.send(messageBuffer);
+    };
+
+
+    const sendPositionUpdate = (position) => {
+        if (!state.isConnected) return;
+        
+        if (state.sendTimeout) {
+            clearTimeout(state.sendTimeout);
+        }
+        
+        const dx = Math.abs(position.x - state.lastSentPosition.x);
+        const dy = Math.abs(position.y - state.lastSentPosition.y);
+        
+        if (dx > 5 || dy > 5) {
+            sendMessage(OPS.MASCOT_MOVE, position);
+            state.lastSentPosition = { ...position };
+        } else {
+            state.sendTimeout = setTimeout(() => {
+                sendMessage(OPS.MASCOT_MOVE, position);
+                state.lastSentPosition = { ...position };
+            }, 50);
+        }
+    };
+
+    const startMouseFollowing = () => {
+        if (state.followInterval) return;
+        
+        const followMouse = () => {
+            if (state.followMouse && state.isConnected && state.isWindowActive) {
+                const targetX = state.mousePosition.x - state.mascotSize.width / 2;
+                const targetY = state.mousePosition.y - state.mascotSize.height / 2;
+                
+                const rect = elements.workspace.getBoundingClientRect();
+                const maxX = rect.width - state.mascotSize.width;
+                const maxY = rect.height - state.mascotSize.height;
+                const constrainedX = Math.max(0, Math.min(targetX, maxX));
+                const constrainedY = Math.max(0, Math.min(targetY, maxY));
+                
+                if (Math.abs(constrainedX - state.currentPosition.x) > 0.1 || Math.abs(constrainedY - state.currentPosition.y) > 0.1) {
+                    moveImageTo(constrainedX, constrainedY);
+                    sendPositionUpdate(state.currentPosition);
+                }
+            }
+            
+            if (state.followMouse) {
+                state.followInterval = requestAnimationFrame(followMouse);
+            }
+        };
+        
+        state.followInterval = requestAnimationFrame(followMouse);
+    };
+
+    const stopMouseFollowing = () => {
+        if (state.followInterval) {
+            cancelAnimationFrame(state.followInterval);
+            state.followInterval = null;
+        }
+    };
+
+    const toggleMouseFollowing = () => {
+        state.followMouse = !state.followMouse;
+        if (state.followMouse) {
+            startMouseFollowing();
+            elements.followBtn.innerHTML = '🖱️ Follow: ON';
+            elements.followBtn.className = 'btn follow';
+        } else {
+            stopMouseFollowing();
+            elements.followBtn.innerHTML = '🖱️ Follow: OFF';
+            elements.followBtn.className = 'btn follow off';
+        }
+    };
+
+    const connect = () => {
+        const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`;
+        state.ws = new WebSocket(wsUrl);
+
+        state.ws.onopen = () => {
+            state.isConnected = true;
+            updateStatus('Connected', 'connected');
+            state.userId = generateUserId();
+            sendMessage(OPS.USER_REGISTER, { userId: state.userId, time: new Date().toLocaleTimeString() });
+        };
+
+        state.ws.onmessage = ({data}) => {
+            try {
+                // Check if data is ArrayBuffer (binary)
+                let buffer;
+                if (data instanceof ArrayBuffer) {
+                    buffer = data;
+                } else if (data instanceof Blob) {
+                    // Convert Blob to ArrayBuffer
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        try {
+                            const protocolMsg = decodeBinaryMessage(reader.result);
+                            handleProtocolMessage(protocolMsg);
+                        } catch (e) {
+                            console.error('Failed to decode binary proto:', e);
+                        }
+                    };
+                    reader.readAsArrayBuffer(data);
+                    return;
+                } else {
+                    // Try to decode as binary
+                    buffer = data;
+                }
+                
+                const protocolMsg = decodeBinaryMessage(buffer);
+                handleProtocolMessage(protocolMsg);
+            } catch (error) {
+                console.error('Failed to parse proto:', error);
+            }
+        };
+        
+        const handleProtocolMessage = (protocolMsg) => {
+            console.log('📥 Received op:', protocolMsg.operation);
+            
+            switch (protocolMsg.operation) {
+                case OPS.MASCOT_POSITION:
+                    const position = JSON.parse(protocolMsg.body);
+                    moveImageTo(position.x, position.y);
+                    break;
+                    
+                case OPS.USER_JOINED:
+                    const joinedUser = JSON.parse(protocolMsg.body);
+                    state.connectedUsers.add(joinedUser.userId);
+                    updateUsersList();
+                    break;
+                    
+                case OPS.USER_LEFT:
+                    const leftUser = JSON.parse(protocolMsg.body);
+                    state.connectedUsers.delete(leftUser.userId);
+                    updateUsersList();
+                    break;
+                    
+                case OPS.USERS_LIST:
+                    const users = JSON.parse(protocolMsg.body);
+                    if (Array.isArray(users)) {
+                        state.connectedUsers = new Set(users);
+                        updateUsersList();
+                    }
+                    break;
+            }
+        };
+
+        state.ws.onclose = () => {
+            state.isConnected = false;
+            updateStatus('Disconnected', 'disconnected');
+            state.connectedUsers.clear();
+            updateUsersList();
+            setTimeout(connect, 3000);
+        };
+
+        state.ws.onerror = () => {
+            updateStatus('Connection error', 'disconnected');
+        };
+    };
+
+    const handleWindowFocus = () => {
+        state.isWindowActive = true;
+        updateControlStatus();
+    };
+
+    const handleWindowBlur = () => {
+        state.isWindowActive = false;
+        updateControlStatus();
+    };
+
+    elements.resetBtn.addEventListener('click', () => {
+        if (!state.isWindowActive) return;
+        moveImageTo(20, 20);
+        sendMessage(OPS.MASCOT_MOVE, state.currentPosition);
+    });
+
+    elements.centerBtn.addEventListener('click', () => {
+        if (!state.isWindowActive) return;
+        const rect = elements.workspace.getBoundingClientRect();
+        const centerX = (rect.width - state.mascotSize.width) / 2;
+        const centerY = (rect.height - state.mascotSize.height) / 2;
+        moveImageTo(centerX, centerY);
+        sendMessage(OPS.MASCOT_MOVE, state.currentPosition);
+    });
+
+    elements.randomBtn.addEventListener('click', () => {
+        if (!state.isWindowActive) return;
+        const rect = elements.workspace.getBoundingClientRect();
+        const maxX = rect.width - state.mascotSize.width;
+        const maxY = rect.height - state.mascotSize.height;
+        const randomX = Math.floor(Math.random() * maxX);
+        const randomY = Math.floor(Math.random() * maxY);
+        moveImageTo(randomX, randomY);
+        sendMessage(OPS.MASCOT_MOVE, state.currentPosition);
+    });
+
+    elements.followBtn.addEventListener('click', () => {
+        if (!state.isWindowActive) return;
+        toggleMouseFollowing();
+    });
+
+    elements.workspace.addEventListener('mousemove', (e) => {
+        const rect = elements.workspace.getBoundingClientRect();
+        state.mousePosition.x = e.clientX - rect.left;
+        state.mousePosition.y = e.clientY - rect.top;
+    });
+
+    window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('blur', handleWindowBlur);
+    elements.workspace.addEventListener('click', handleWindowFocus);
+
+    elements.mascot.addEventListener('dragstart', (e) => {
+        if (state.followMouse || !state.isWindowActive) {
+            e.preventDefault();
+            return;
+        }
+        state.isDragging = true;
+        elements.mascot.classList.add('dragging');
+        const rect = elements.mascot.getBoundingClientRect();
+        state.dragOffset.x = e.clientX - rect.left;
+        state.dragOffset.y = e.clientY - rect.top;
+    });
+
+    elements.mascot.addEventListener('dragend', () => {
+        state.isDragging = false;
+        elements.mascot.classList.remove('dragging');
+    });
+
+    elements.workspace.addEventListener('dragover', (e) => {
+        if (state.followMouse || !state.isWindowActive) {
+            e.preventDefault();
+            return;
+        }
+        e.preventDefault();
+    });
+
+    elements.workspace.addEventListener('drop', (e) => {
+        if (state.followMouse || !state.isWindowActive) {
+            e.preventDefault();
+            return;
+        }
+        e.preventDefault();
+        if (!state.isDragging) return;
+        
+        const rect = elements.workspace.getBoundingClientRect();
+        const x = e.clientX - rect.left - state.dragOffset.x;
+        const y = e.clientY - rect.top - state.dragOffset.y;
+        
+        const maxX = rect.width - state.mascotSize.width;
+        const maxY = rect.height - state.mascotSize.height;
+        const constrainedX = Math.max(0, Math.min(x, maxX));
+        const constrainedY = Math.max(0, Math.min(y, maxY));
+        
+        moveImageTo(constrainedX, constrainedY);
+        sendMessage(OPS.MASCOT_MOVE, state.currentPosition);
+    });
+
+    // Set to 1/3 of original size after image loads
+    elements.mascot.addEventListener('load', () => {
+        const originalWidth = elements.mascot.naturalWidth;
+        const originalHeight = elements.mascot.naturalHeight;
+        
+        const imageWidth = Math.round(originalWidth / 3);
+        const imageHeight = Math.round(originalHeight / 3);
+        
+        // Set CSS dimensions
+        elements.mascot.style.width = imageWidth + 'px';
+        elements.mascot.style.height = imageHeight + 'px';
+        
+        // Update size in state
+        state.mascotSize.width = imageWidth;
+        state.mascotSize.height = imageHeight;
+        
+        console.log('🖼️ Mascot loaded - Original:', {width: originalWidth, height: originalHeight}, 'Scaled:', state.mascotSize);
+    });
+
+    // If image is already loaded (cached case)
+    if (elements.mascot.complete) {
+        const originalWidth = elements.mascot.naturalWidth;
+        const originalHeight = elements.mascot.naturalHeight;
+        
+        const imageWidth = Math.round(originalWidth / 3);
+        const imageHeight = Math.round(originalHeight / 3);
+        
+        // Set CSS dimensions
+        elements.mascot.style.width = imageWidth + 'px';
+        elements.mascot.style.height = imageHeight + 'px';
+        
+        // Update size in state
+        state.mascotSize.width = imageWidth;
+        state.mascotSize.height = imageHeight;
+        
+        console.log('🖼️ Mascot already loaded - Original:', {width: originalWidth, height: originalHeight}, 'Scaled:', state.mascotSize);
+    }
+
+    connect();
+    updatePositionDisplay();
+    updateControlStatus();
+    startMouseFollowing();
+    </script>
+</body>
+</html>

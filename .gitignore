@@ -1,6 +1,9 @@
 # Test and benchmark output directories
 scripts/out/
 
+# Local load-test reports
+reports/
+
 # Coverage files
 *.out
 *.prof

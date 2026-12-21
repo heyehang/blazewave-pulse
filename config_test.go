@@ -18,12 +18,12 @@ func TestDefaultConfig(t *testing.T) {
 		t.Errorf("Expected BucketCount %d, got %d", DefaultBuckets, config.BucketCount)
 	}
 
-	if config.HeartbeatInterval != 0 {
-		t.Errorf("Expected HeartbeatInterval %v, got %v", 0, config.HeartbeatInterval)
+	if config.HeartbeatInterval != 8*time.Second {
+		t.Errorf("Expected HeartbeatInterval %v, got %v", 8*time.Second, config.HeartbeatInterval)
 	}
 
-	if config.HeartbeatTimeout != 0 {
-		t.Errorf("Expected HeartbeatTimeout %v, got %v", 0, config.HeartbeatTimeout)
+	if config.HeartbeatTimeout != 10*time.Second {
+		t.Errorf("Expected HeartbeatTimeout %v, got %v", 10*time.Second, config.HeartbeatTimeout)
 	}
 
 	// Test SessionConfig structure and defaults
@@ -107,8 +107,8 @@ func TestConfigValidate(t *testing.T) {
 			setup:   func(c *Config) { c.HeartbeatTimeout = -100 * time.Millisecond },
 			wantErr: nil,
 			checkFn: func(t *testing.T, c *Config) {
-				if c.HeartbeatTimeout != 2*time.Second {
-					t.Errorf("Expected HeartbeatTimeout to be corrected to %v, got %v", 2*time.Second, c.HeartbeatTimeout)
+				if c.HeartbeatTimeout != 10*time.Second {
+					t.Errorf("Expected HeartbeatTimeout to be corrected to %v, got %v", 10*time.Second, c.HeartbeatTimeout)
 				}
 			},
 		},
@@ -150,7 +150,7 @@ func TestConfigValidate(t *testing.T) {
 				if c.HeartbeatInterval != 8*time.Second {
 					t.Errorf("HeartbeatInterval not corrected")
 				}
-				if c.HeartbeatTimeout != 2*time.Second {
+				if c.HeartbeatTimeout != 10*time.Second {
 					t.Errorf("HeartbeatTimeout not corrected")
 				}
 				if c.SessionConfig.WriteLoopSleepDuration != 100*time.Microsecond {
@@ -239,13 +239,15 @@ func TestConfigEdgeCases(t *testing.T) {
 			SessionConfig:     nil,
 		}
 
-		defer func() {
-			if r := recover(); r == nil {
-				t.Error("Expected panic when SessionConfig is nil during validation")
-			}
-		}()
-
-		_ = config.Validate()
+		if err := config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if config.SessionConfig == nil || config.SessionConfig.RingConfig == nil {
+			t.Fatal("Validate left a nil SessionConfig or RingConfig")
+		}
+		if config.SessionConfig.RingConfig.RingSize <= 0 || config.SessionConfig.WriteStallLimit <= 0 {
+			t.Errorf("defaults not applied: %+v", config.SessionConfig)
+		}
 	})
 
 	t.Run("NilRingConfig", func(t *testing.T) {
@@ -259,13 +261,15 @@ func TestConfigEdgeCases(t *testing.T) {
 			},
 		}
 
-		defer func() {
-			if r := recover(); r == nil {
-				t.Error("Expected panic when RingConfig is nil during validation")
-			}
-		}()
-
-		_ = config.Validate()
+		if err := config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if config.SessionConfig.RingConfig == nil {
+			t.Fatal("Validate left a nil RingConfig")
+		}
+		if config.SessionConfig.WriteLoopSleepDuration != 100*time.Microsecond {
+			t.Errorf("existing SessionConfig field was overwritten: %v", config.SessionConfig.WriteLoopSleepDuration)
+		}
 	})
 
 	t.Run("ExtremeBucketCounts", func(t *testing.T) {
@@ -306,27 +310,12 @@ func TestConfigEdgeCases(t *testing.T) {
 	})
 }
 
-// Benchmarks
-func BenchmarkConfig(b *testing.B) {
-	b.Run("DefaultConfig", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			_ = DefaultConfig()
+func TestNextPowerOfTwo(t *testing.T) {
+	for _, tc := range []struct{ in, want int }{
+		{-1, 1}, {0, 1}, {1, 1}, {2, 2}, {3, 4}, {31, 32}, {32, 32}, {33, 64}, {64, 64},
+	} {
+		if got := nextPowerOfTwo(tc.in); got != tc.want {
+			t.Errorf("nextPowerOfTwo(%d) = %d, want %d", tc.in, got, tc.want)
 		}
-	})
-
-	b.Run("Validate", func(b *testing.B) {
-		config := DefaultConfig()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			_ = config.Validate()
-		}
-	})
-
-	b.Run("Clone", func(b *testing.B) {
-		config := DefaultConfig()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			_ = config.Clone()
-		}
-	})
+	}
 }

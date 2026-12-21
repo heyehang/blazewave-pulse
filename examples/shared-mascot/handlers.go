@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"log"
 
-	blazewavepulse "heyehang/blazewave-pulse"
+	blazewavepulse "github.com/heyehang/blazewave-pulse/v2"
 
-	"github.com/heyehang/blazewave/examples/internal"
+	"github.com/heyehang/blazewave-pulse/examples/internal"
 )
 
 // Protocol operations for shared mascot

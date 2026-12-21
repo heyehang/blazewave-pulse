@@ -1,5 +1,5 @@
-module heyehang/blazewave-pulse
+module github.com/heyehang/blazewave-pulse/v2
 
-go 1.24.5
+go 1.27.4
 
-require github.com/heyehang/blazewave v1.2.0
+require github.com/heyehang/blazewave/v2 v2.0.1

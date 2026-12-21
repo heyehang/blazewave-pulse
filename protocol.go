@@ -3,7 +3,6 @@ package blazewavepulse
 import (
 	"context"
 	"encoding/binary"
-	"sync"
 )
 
 // Proto represents a message in the BlazeWavePulse protocol
@@ -12,14 +11,6 @@ type Proto struct {
 	Operation int32  `json:"op"`
 	Sequence  int32  `json:"seq"`
 	Body      []byte `json:"body"`
-}
-
-// headerBufferPool pools header buffers to reduce allocations
-var headerBufferPool = sync.Pool{
-	New: func() interface{} {
-		buf := make([]byte, _protoRawHeaderSize)
-		return &buf
-	},
 }
 
 // ReadBinary read a message from payload bytes
@@ -48,6 +39,10 @@ func (m *Proto) ReadBinary(payload []byte) (err error) {
 		return ErrProtoHeaderLen
 	}
 
+	if packLen < int32(headerLen) || int(packLen) > len(payload) {
+		return ErrProtoPackLen
+	}
+
 	if bodyLen = int(packLen - int32(headerLen)); bodyLen > 0 {
 		m.Body = payload[headerLen:packLen]
 	} else {
@@ -57,7 +52,7 @@ func (m *Proto) ReadBinary(payload []byte) (err error) {
 	return
 }
 
-// writeBinaryConn write a message to blazewave connection
+// WriteConn write a message to blazewave connection
 func (m *Proto) WriteConn(ctx context.Context, conn ConnInterface) (err error) {
 	if m == nil {
 		return ErrMessageNil
@@ -66,7 +61,7 @@ func (m *Proto) WriteConn(ctx context.Context, conn ConnInterface) (err error) {
 	return m.writeBinary(ctx, conn)
 }
 
-// WriteBinary write a message to conn interface
+// writeBinary write a message to conn interface
 func (m *Proto) writeBinary(ctx context.Context, conn ConnInterface) (err error) {
 	if m == nil {
 		return ErrMessageNil
@@ -76,18 +71,10 @@ func (m *Proto) writeBinary(ctx context.Context, conn ConnInterface) (err error)
 		return ErrConnNil
 	}
 
-	header := *headerBufferPool.Get().(*[]byte)
-	defer headerBufferPool.Put(&header)
-
-	packLen := _protoRawHeaderSize + len(m.Body)
-
-	binary.BigEndian.PutUint32(header[_protoPackOffset:], uint32(packLen))
-	binary.BigEndian.PutUint16(header[_protoHeaderOffset:], uint16(_protoRawHeaderSize))
-	binary.BigEndian.PutUint16(header[_protoVerOffset:], uint16(m.Version))
-	binary.BigEndian.PutUint32(header[_protoOpOffset:], uint32(m.Operation))
-	binary.BigEndian.PutUint32(header[_protoSeqOffset:], uint32(m.Sequence))
-
-	return conn.WriteMessage(ctx, MessageBinary, header, m.Body)
+	frame := encodeBroadcastFrame(m.Version, m.Operation, m.Sequence, m.Body)
+	err = conn.WriteFrame(ctx, frame.bytes())
+	releaseRef(frame.buf)
+	return err
 }
 
 // Reset resets the message
@@ -98,10 +85,21 @@ func (m *Proto) Reset() {
 	m.Version = 0
 }
 
-// Init initializes the message with raw data
+// Init initializes the message with a private copy of body.
+// Callers may reuse or overwrite body as soon as Init returns.
 func (m *Proto) Init(version, operation, sequence int32, body []byte) {
 	m.Version = version
 	m.Operation = operation
 	m.Sequence = sequence
-	m.Body = body
+	if body == nil {
+		m.Body = nil
+		return
+	}
+	if len(body) == 0 {
+		m.Body = []byte{}
+		return
+	}
+	copied := make([]byte, len(body))
+	copy(copied, body)
+	m.Body = copied
 }

@@ -35,16 +35,8 @@ func createTestSession(key string, tags map[string]struct{}) *Session {
 
 // SafeCloseTestSession safely closes test sessions to avoid nil pointer panics
 func SafeCloseTestSession(session *Session) {
-	if session.conn != nil {
+	if session != nil {
 		session.Close()
-	} else {
-		// For test sessions without real connections, just close the done channel
-		select {
-		case <-session.done:
-			// Already closed
-		default:
-			close(session.done)
-		}
 	}
 }
 
@@ -845,10 +837,8 @@ func TestEventHandlers(t *testing.T) {
 
 		// Manually trigger onConnect handlers
 		ctx := context.Background()
-		for _, handler := range bwp.onConnectHandlers {
-			_ = handler(ctx, session1)
-			_ = handler(ctx, session2)
-		}
+		_ = bwp.dispatchConnect(ctx, session1)
+		_ = bwp.dispatchConnect(ctx, session2)
 
 		if connectCount != 2 {
 			t.Errorf("Expected 2 connect events, got %d", connectCount)
@@ -869,11 +859,8 @@ func TestEventHandlers(t *testing.T) {
 
 		// Manually trigger onConnect handler
 		ctx := context.Background()
-		for _, handler := range bwp.onConnectHandlers {
-			err := handler(ctx, session)
-			if err == nil {
-				t.Error("Expected error from onConnect handler")
-			}
+		if err := bwp.dispatchConnect(ctx, session); err == nil {
+			t.Error("Expected error from onConnect handler")
 		}
 
 		if errorCount != 1 {
@@ -902,9 +889,7 @@ func TestEventHandlers(t *testing.T) {
 
 		// Manually trigger onConnect handlers
 		ctx := context.Background()
-		for _, handler := range bwp.onConnectHandlers {
-			_ = handler(ctx, session)
-		}
+		_ = bwp.dispatchConnect(ctx, session)
 
 		if handler1Count != 1 || handler2Count != 1 {
 			t.Errorf("Expected both handlers to be called once, got handler1=%d, handler2=%d", handler1Count, handler2Count)
@@ -913,18 +898,20 @@ func TestEventHandlers(t *testing.T) {
 }
 
 func TestErrorHandling(t *testing.T) {
-	t.Run("InvalidConfigPanic", func(t *testing.T) {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Error("Expected panic for invalid config")
-			}
-		}()
-
-		// This should panic due to validation error
+	t.Run("InvalidConfigNormalized", func(t *testing.T) {
 		invalidConfig := &Config{
-			BucketCount: -1, // Invalid bucket count
+			BucketCount: -1,
 		}
-		_ = NewBlazeWavePulse(invalidConfig)
+		bwp := NewBlazeWavePulse(invalidConfig)
+		defer bwp.Stop()
+
+		cfg := bwp.GetConfig()
+		if cfg.BucketCount < 1 || cfg.BucketCount&(cfg.BucketCount-1) != 0 {
+			t.Errorf("BucketCount = %d, want a positive power of two", cfg.BucketCount)
+		}
+		if cfg.SessionConfig == nil || cfg.SessionConfig.RingConfig == nil {
+			t.Error("nil config sections were not filled")
+		}
 	})
 
 	t.Run("BroadcastToNonExistentSessions", func(t *testing.T) {

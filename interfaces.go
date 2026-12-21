@@ -30,6 +30,8 @@ type SessionInterface interface {
 // ConnInterface abstracts the underlying connection for testing
 type ConnInterface interface {
 	WriteMessage(ctx context.Context, messageType int, header []byte, body []byte) error
+	WriteFrame(ctx context.Context, frame []byte) error
+	WriteFrames(ctx context.Context, frames [][]byte) error
 	Close() error
 	RemoteAddr() string
 	LocalAddr() string
@@ -43,15 +45,4 @@ type MessageWriterInterface interface {
 // SessionFactoryInterface abstracts session creation for dependency injection
 type SessionFactoryInterface interface {
 	CreateSession(conn ConnInterface, req *http.Request, tags map[string]struct{}, metaData map[string]any, config *SessionConfig) SessionInterface
-}
-
-// RingBufferInterface abstracts the ring buffer for testing
-type RingBufferInterface interface {
-	Set() (*Proto, error)
-	SetAdv()
-	Get() (*Proto, error)
-	GetAdv()
-	Size() int
-	Capacity() int
-	Reset()
 }

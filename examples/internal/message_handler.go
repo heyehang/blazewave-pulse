@@ -5,7 +5,7 @@ import (
 	"log"
 	"time"
 
-	blazewavepulse "heyehang/blazewave-pulse"
+	blazewavepulse "github.com/heyehang/blazewave-pulse/v2"
 )
 
 // MessageHandler defines the interface for handling different message operations

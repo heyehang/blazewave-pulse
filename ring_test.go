@@ -2,7 +2,6 @@ package blazewavepulse
 
 import (
 	"testing"
-	"time"
 )
 
 func TestNewRing(t *testing.T) {
@@ -47,67 +46,47 @@ func TestRingInit(t *testing.T) {
 func TestRingBasicOperations(t *testing.T) {
 	ring := NewRing(4)
 
-	// Test initial state
-	if ring.rp != ring.wp {
-		t.Error("New ring should have rp == wp")
+	if ring.Size() != 0 {
+		t.Error("New ring should be empty")
 	}
 
-	msg, err := ring.Set()
+	if _, err := ring.Push(outFrame{n: 1}); err != nil {
+		t.Fatalf("Push() failed: %v", err)
+	}
+	if ring.Size() != 1 {
+		t.Errorf("Expected size 1, got %d", ring.Size())
+	}
+
+	got, err := ring.Peek(0)
 	if err != nil {
-		t.Fatalf("Set() failed: %v", err)
+		t.Fatalf("Peek() failed: %v", err)
 	}
-	if msg == nil {
-		t.Fatal("Set() should return a proto")
-	}
-
-	// Ring should still be empty before SetAdv
-	if ring.rp != ring.wp {
-		t.Error("Ring should still be empty after Set() (before SetAdv)")
+	if got.n != 1 {
+		t.Fatal("Peek() should return the queued frame")
 	}
 
-	ring.SetAdv()
-	// Now there should be one proto
-	if ring.wp-ring.rp != 1 {
-		t.Errorf("Expected wp-rp=1, got %d", ring.wp-ring.rp)
+	var dst [1]outFrame
+	if n := ring.take(dst[:]); n != 1 {
+		t.Fatalf("take = %d", n)
 	}
-
-	msg, err = ring.Get()
-	if err != nil {
-		t.Fatalf("Get() failed: %v", err)
-	}
-	if msg == nil {
-		t.Fatal("Get() should return a proto")
-	}
-
-	ring.GetAdv()
-	// Ring should be empty again
-	if ring.rp != ring.wp {
-		t.Error("Ring should be empty after GetAdv()")
+	if ring.Size() != 0 {
+		t.Error("Ring should be empty after take")
 	}
 }
 
 func TestRingFull(t *testing.T) {
 	ring := NewRing(2)
 
-	_, err := ring.Set()
-	if err != nil {
-		t.Fatalf("First Set() failed: %v", err)
+	if _, err := ring.Push(outFrame{n: 1}); err != nil {
+		t.Fatalf("First Push() failed: %v", err)
 	}
-	ring.SetAdv()
-
-	_, err = ring.Set()
-	if err != nil {
-		t.Fatalf("Second Set() failed: %v", err)
+	if _, err := ring.Push(outFrame{n: 2}); err != nil {
+		t.Fatalf("Second Push() failed: %v", err)
 	}
-	ring.SetAdv()
-
-	// Ring should be full now
-	if ring.wp-ring.rp != ring.num {
-		t.Errorf("Ring should be full, wp-rp=%d, num=%d", ring.wp-ring.rp, ring.num)
+	if ring.Size() != ring.Capacity() {
+		t.Errorf("Ring should be full, size=%d, num=%d", ring.Size(), ring.Capacity())
 	}
-
-	_, err = ring.Set()
-	if err != ErrRingFull {
+	if _, err := ring.Push(outFrame{n: 3}); err != ErrRingFull {
 		t.Errorf("Expected ErrRingFull, got %v", err)
 	}
 }
@@ -115,83 +94,75 @@ func TestRingFull(t *testing.T) {
 func TestRingEmpty(t *testing.T) {
 	ring := NewRing(2)
 
-	_, err := ring.Get()
-	if err != ErrRingEmpty {
+	if _, err := ring.Peek(0); err != ErrRingEmpty {
 		t.Errorf("Expected ErrRingEmpty, got %v", err)
 	}
 
-	msg, err := ring.Set()
-	if err != nil {
-		t.Fatalf("Set() failed: %v", err)
+	frame := outFrame{n: 7}
+	if _, err := ring.Push(frame); err != nil {
+		t.Fatalf("Push() failed: %v", err)
 	}
-	ring.SetAdv()
-
-	readMsg, err := ring.Get()
+	got, err := ring.Peek(0)
 	if err != nil {
-		t.Fatalf("Get() failed: %v", err)
+		t.Fatalf("Peek() failed: %v", err)
 	}
-	if readMsg != msg {
-		t.Error("Read proto should be the same as written proto")
+	if got.n != frame.n {
+		t.Error("Read frame should be the same as written frame")
 	}
 }
 
 func TestRingReset(t *testing.T) {
 	ring := NewRing(4)
 
-	_, _ = ring.Set()
-	ring.SetAdv()
-	_, _ = ring.Set()
-	ring.SetAdv()
+	_, _ = ring.Push(outFrame{n: 1})
+	_, _ = ring.Push(outFrame{n: 2})
 
-	if ring.wp-ring.rp != 2 {
-		t.Errorf("Expected wp-rp=2, got %d", ring.wp-ring.rp)
+	if ring.Size() != 2 {
+		t.Errorf("Expected size 2, got %d", ring.Size())
 	}
 
 	ring.Reset()
 
-	if ring.rp != 0 || ring.wp != 0 {
-		t.Error("Ring should be reset to rp=0, wp=0")
-	}
-	if ring.rp != ring.wp {
+	if ring.Size() != 0 {
 		t.Error("Ring should be empty after reset")
 	}
 }
 
 func TestRingConcurrent(t *testing.T) {
-	ring := NewRing(1000)
-	done := make(chan bool)
+	const n = 1000
+	ring := NewRing(n)
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
 
-	// Start multiple producers
-	for i := 0; i < 5; i++ {
-		go func() {
-			for j := 0; j < 100; j++ {
-				if _, err := ring.Set(); err == nil {
-					ring.SetAdv()
-				}
-				time.Sleep(time.Microsecond)
+	go func() {
+		defer close(done)
+		for i := 0; i < n; i++ {
+			if _, err := ring.Push(outFrame{n: int32(i + 1)}); err != nil {
+				errCh <- err
+				return
 			}
-			done <- true
-		}()
-	}
+		}
+	}()
 
-	// Start multiple consumers
-	for i := 0; i < 3; i++ {
-		go func() {
-			for j := 0; j < 200; j++ {
-				if _, err := ring.Get(); err == nil {
-					ring.GetAdv()
-				}
-				time.Sleep(time.Microsecond)
-			}
-			done <- true
-		}()
+	for got := 0; got < n; got++ {
+		frame, err := ring.Peek(0)
+		if err != nil {
+			got--
+			continue
+		}
+		if frame.n != int32(got+1) {
+			t.Fatalf("n = %d, want %d", frame.n, got+1)
+		}
+		var dst [1]outFrame
+		ring.take(dst[:])
 	}
-
-	// Wait for all goroutines to complete
-	for i := 0; i < 8; i++ {
-		<-done
+	<-done
+	select {
+	case err := <-errCh:
+		t.Fatal(err)
+	default:
 	}
-
-	// Verify final state
-	t.Logf("Final state: rp=%d, wp=%d, used=%d", ring.rp, ring.wp, ring.wp-ring.rp)
+	if ring.Size() != 0 {
+		t.Fatalf("ring size = %d, want 0", ring.Size())
+	}
 }

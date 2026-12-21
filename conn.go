@@ -2,8 +2,10 @@ package blazewavepulse
 
 import (
 	"context"
+	"encoding/binary"
+	"time"
 
-	"github.com/heyehang/blazewave"
+	"github.com/heyehang/blazewave/v2"
 )
 
 // blazewaveConnAdapter adapts blazewave.Conn to ConnInterface
@@ -11,30 +13,34 @@ type blazewaveConnAdapter struct {
 	conn *blazewave.Conn
 }
 
-// WriteMessage implements true zero-copy writing using blazewave's Writer interface
-// The blazewave.Conn supports true zero-copy writing using its Writer interface
+// WriteMessage writes the proto header and body as one WebSocket payload.
+// blazewave copies the parts once into the frame buffer.
 func (b *blazewaveConnAdapter) WriteMessage(ctx context.Context, messageType int, header []byte, body []byte) error {
-	writer, err := b.conn.Writer(ctx, blazewave.MessageType(messageType))
-	if err != nil {
-		return err
-	}
-	defer writer.Close()
+	return b.conn.WriteParts(ctx, blazewave.MessageType(messageType), header, body)
+}
 
-	if len(header) > 0 {
-		_, err = writer.Write(header)
-		if err != nil {
-			return err
-		}
-	}
+// WriteFrame writes one already encoded server frame.
+func (b *blazewaveConnAdapter) WriteFrame(ctx context.Context, frame []byte) error {
+	return b.conn.WriteFrame(ctx, frame)
+}
 
-	if len(body) > 0 {
-		_, err = writer.Write(body)
-		if err != nil {
-			return err
-		}
-	}
+// WriteFrames writes several already encoded server frames in one syscall.
+func (b *blazewaveConnAdapter) WriteFrames(ctx context.Context, frames [][]byte) error {
+	return b.conn.WriteFrames(ctx, frames)
+}
 
-	return writer.Close()
+// SetWriteDeadline sets the write deadline on the underlying socket.
+func (b *blazewaveConnAdapter) SetWriteDeadline(t time.Time) error {
+	return b.conn.SetWriteDeadline(t)
+}
+
+func fillProtoHeader(header []byte, msg *Proto) {
+	packLen := _protoRawHeaderSize + len(msg.Body)
+	binary.BigEndian.PutUint32(header[_protoPackOffset:], uint32(packLen))
+	binary.BigEndian.PutUint16(header[_protoHeaderOffset:], uint16(_protoRawHeaderSize))
+	binary.BigEndian.PutUint16(header[_protoVerOffset:], uint16(msg.Version))
+	binary.BigEndian.PutUint32(header[_protoOpOffset:], uint32(msg.Operation))
+	binary.BigEndian.PutUint32(header[_protoSeqOffset:], uint32(msg.Sequence))
 }
 
 func (b *blazewaveConnAdapter) Close() error {

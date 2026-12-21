@@ -31,6 +31,23 @@ func (m *mockConn) WriteMessage(ctx context.Context, messageType int, header []b
 	return nil
 }
 
+func (m *mockConn) WriteFrame(ctx context.Context, frame []byte) error {
+	payload, ok := serverFramePayload(frame)
+	if !ok {
+		return ErrProtoPackLen
+	}
+	return m.WriteMessage(ctx, MessageBinary, nil, payload)
+}
+
+func (m *mockConn) WriteFrames(ctx context.Context, frames [][]byte) error {
+	for _, frame := range frames {
+		if err := m.WriteFrame(ctx, frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *mockConn) ReadMessage() (messageType int, data []byte, err error) {
 	return 0, nil, nil // Not used in these tests
 }
@@ -967,5 +984,58 @@ func BenchmarkMessage_WriteConn_Binary(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = msg.WriteConn(ctx, conn)
+	}
+}
+
+func TestWriteConnFallsBackFromSharedWire(t *testing.T) {
+	body := []byte("fallback-wire")
+	msg := &Proto{Version: 1, Operation: 2, Sequence: 3, Body: body}
+	conn := &mockConn{}
+	if err := msg.WriteConn(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	var decoded Proto
+	if err := decoded.ReadBinary(conn.data); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Sequence != 3 || !bytes.Equal(decoded.Body, body) {
+		t.Fatalf("decoded = %+v", decoded)
+	}
+}
+
+func TestServerFramePayloadRejectsShortFrames(t *testing.T) {
+	if _, ok := serverFramePayload([]byte{0x82}); ok {
+		t.Fatal("short frame should fail")
+	}
+	if _, ok := serverFramePayload([]byte{0x82, 126, 0}); ok {
+		t.Fatal("short 16-bit frame should fail")
+	}
+	if _, ok := serverFramePayload([]byte{0x82, 127, 0, 0, 0, 0, 0, 0, 0}); ok {
+		t.Fatal("short 64-bit frame should fail")
+	}
+	frame := []byte{0x82, 1, 'a'}
+	payload, ok := serverFramePayload(frame)
+	if !ok || !bytes.Equal(payload, []byte("a")) {
+		t.Fatalf("payload = %q ok=%v", payload, ok)
+	}
+	wide := []byte{0x82, 126, 0, 1, 'b'}
+	payload, ok = serverFramePayload(wide)
+	if !ok || !bytes.Equal(payload, []byte("b")) {
+		t.Fatalf("16-bit payload = %q ok=%v", payload, ok)
+	}
+	huge := make([]byte, 10+1)
+	huge[0] = 0x82
+	huge[1] = 127
+	huge[9] = 1
+	huge[10] = 'c'
+	payload, ok = serverFramePayload(huge)
+	if !ok || !bytes.Equal(payload, []byte("c")) {
+		t.Fatalf("64-bit payload = %q ok=%v", payload, ok)
+	}
+}
+
+func TestWriteConnRejectsBrokenSharedWire(t *testing.T) {
+	if _, ok := serverFramePayload([]byte{0x82}); ok {
+		t.Fatal("expected broken wire to fail")
 	}
 }

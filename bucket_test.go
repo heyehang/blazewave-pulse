@@ -388,6 +388,28 @@ func BenchmarkBucket_Count(b *testing.B) {
 	}
 }
 
+func TestBucket_RangeCanDelete(t *testing.T) {
+	bucket := newBucket()
+	session := createMockSession("gone")
+	bucket.Put("gone", session)
+	done := make(chan struct{})
+	go func() {
+		bucket.Range(func(s *Session) bool {
+			bucket.Delete(s.Key())
+			return true
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Range deadlocked while deleting a session")
+	}
+	if bucket.Count() != 0 {
+		t.Fatalf("count = %d", bucket.Count())
+	}
+}
+
 func BenchmarkBucket_ConcurrentReadWrite(b *testing.B) {
 	bucket := newBucket()
 	session := createMockSession("benchmark-key")
@@ -404,4 +426,25 @@ func BenchmarkBucket_ConcurrentReadWrite(b *testing.B) {
 			i++
 		}
 	})
+}
+
+func TestSessionSliceReused(t *testing.T) {
+	first := borrowSessionSlice(16)
+	if cap(first) != 16 {
+		t.Fatalf("cap = %d, want 16", cap(first))
+	}
+	first = append(first, &Session{})
+	data := &first[:1][0]
+	releaseSessionSlice(first)
+	second := borrowSessionSlice(16)
+	if len(second) != 0 || cap(second) != 16 {
+		t.Fatalf("len/cap = %d/%d, want 0/16", len(second), cap(second))
+	}
+	if &second[:1][0] != data {
+		t.Fatal("released slice was not reused")
+	}
+	if second[:1][0] != nil {
+		t.Fatal("released slice kept a session pointer")
+	}
+	releaseSessionSlice(second)
 }

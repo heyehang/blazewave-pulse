@@ -2,9 +2,18 @@ package blazewavepulse
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
+)
+
+const (
+	writeIdle uint32 = iota
+	writeQueued
+	writeRunning
+	writeClosed
 )
 
 type Session struct {
@@ -16,18 +25,61 @@ type Session struct {
 	request   *http.Request
 	createdAt time.Time
 
-	outbound RingBufferInterface
+	outbound *Ring
 
 	key  string
 	conn ConnInterface
 	done chan struct{}
+
+	sendMu    sync.Mutex
+	closeOnce sync.Once
+	connOnce  sync.Once
+	exited    chan struct{}
+	stats     *runtimeStats
+	engine    *outboundEngine
+
+	stallLimit    time.Duration
+	writeStarted  atomic.Int64
+	slow          atomic.Bool
+	deadlineArmed atomic.Bool
+	writeState    atomic.Uint32
+
+	writeConfig *SessionConfig
+	exitOnce    sync.Once
+
+	frameWriter  frameWriter
+	framesWriter framesWriter
+	deadlineConn writeDeadlineConn
 }
 
-func newSessionWithConfig(conn ConnInterface, req *http.Request, tags map[string]struct{}, metaData map[string]any, config *SessionConfig) *Session {
-	return newSessionWithConfigAndInterfaces(conn, req, tags, metaData, config, NewRing(config.RingConfig.RingSize))
+const slowWriteAfter = time.Second
+
+type writeDeadlineConn interface {
+	SetWriteDeadline(t time.Time) error
 }
 
-func newSessionWithConfigAndInterfaces(conn ConnInterface, req *http.Request, tags map[string]struct{}, metaData map[string]any, config *SessionConfig, ring RingBufferInterface) *Session {
+type frameWriter interface {
+	WriteFrame(ctx context.Context, frame []byte) error
+}
+
+type framesWriter interface {
+	WriteFrames(ctx context.Context, frames [][]byte) error
+}
+
+const (
+	maxCoalesceFrames = 16
+	maxCoalesceBytes  = 64 << 10
+)
+
+func newSessionWithConfig(conn ConnInterface, req *http.Request, tags map[string]struct{}, metaData map[string]any, config *SessionConfig, stats *runtimeStats, engine *outboundEngine) *Session {
+	max := config.RingConfig.RingSize
+	if config.RingConfig.MaxRingSize > max {
+		max = config.RingConfig.MaxRingSize
+	}
+	return newSessionWithConfigAndInterfaces(conn, req, tags, metaData, config, NewGrowingRing(config.RingConfig.RingSize, max), stats, engine)
+}
+
+func newSessionWithConfigAndInterfaces(conn ConnInterface, req *http.Request, tags map[string]struct{}, metaData map[string]any, config *SessionConfig, ring *Ring, stats *runtimeStats, engine *outboundEngine) *Session {
 	if metaData == nil {
 		metaData = make(map[string]any)
 	}
@@ -45,67 +97,303 @@ func newSessionWithConfigAndInterfaces(conn ConnInterface, req *http.Request, ta
 
 		outbound: ring,
 
-		key:  generateSessionKey(),
-		conn: conn,
-		done: make(chan struct{}),
+		key:    generateSessionKey(),
+		conn:   conn,
+		done:   make(chan struct{}),
+		exited: make(chan struct{}),
+		stats:  stats,
+		engine: engine,
+
+		stallLimit:  config.WriteStallLimit,
+		writeConfig: config,
 	}
-
-	go session.writeLoopWithConfig(config)
-
+	session.bindConn(conn)
 	return session
 }
 
-// SendBinary sends binary proto data to the session
+func (s *Session) bindConn(conn ConnInterface) {
+	if fw, ok := conn.(frameWriter); ok {
+		s.frameWriter = fw
+	}
+	if fw, ok := conn.(framesWriter); ok {
+		s.framesWriter = fw
+	}
+	if d, ok := conn.(writeDeadlineConn); ok {
+		s.deadlineConn = d
+	}
+}
+
+// SendBinary copies body and queues it. The caller may reuse body after return.
 func (s *Session) SendBinary(ctx context.Context, version, operation, sequence int32, body []byte) error {
-	msg, err := s.outbound.Set()
-	if err != nil {
+	frame := encodeBroadcastFrame(version, operation, sequence, body)
+	if err := s.enqueueFrame(frame); err != nil {
+		releaseRef(frame.buf)
 		return err
 	}
-
-	msg.Init(version, operation, sequence, body)
-
-	s.outbound.SetAdv()
 	return nil
 }
 
-// writeLoopWithConfig writes messages to the session with custom configuration
-func (s *Session) writeLoopWithConfig(config *SessionConfig) {
-	ctx := context.Background()
-	sleepDuration := config.WriteLoopSleepDuration
+func (s *Session) enqueueSharedFrame(frame outFrame) error {
+	retainRef(frame.buf)
+	if err := s.enqueueFrame(frame); err != nil {
+		releaseRef(frame.buf)
+		return err
+	}
+	return nil
+}
 
+func (s *Session) enqueueShared(version, operation, sequence int32, body []byte) error {
+	return s.SendBinary(context.Background(), version, operation, sequence, body)
+}
+
+func (s *Session) enqueue(version, operation, sequence int32, body []byte) error {
+	return s.SendBinary(context.Background(), version, operation, sequence, body)
+}
+
+func (s *Session) enqueueFrame(frame outFrame) error {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+
+	if s.writeStalled() {
+		if s.stats != nil {
+			s.stats.writeStalled.Add(1)
+		}
+		s.Close()
+		return ErrWriteStalled
+	}
+	if s.outbound == nil {
+		return ErrRingNil
+	}
+
+	if timingEnabled() {
+		frame.queuedAt = time.Now().UnixNano()
+	}
+	grew, err := s.outbound.Push(frame)
+	if err != nil {
+		if errors.Is(err, ErrRingFull) && s.stats != nil {
+			s.stats.ringFull.Add(1)
+		}
+		return err
+	}
+	if grew && s.stats != nil {
+		s.stats.ringGrow.Add(1)
+	}
+	s.wake()
+	return nil
+}
+
+func (s *Session) writeStalled() bool {
+	if s.stallLimit <= 0 {
+		return false
+	}
+	started := s.writeStarted.Load()
+	if started == 0 {
+		return false
+	}
+	return time.Since(time.Unix(0, started)) > s.stallLimit
+}
+
+func (s *Session) recycleOutbound() {
+	if s.outbound != nil {
+		s.outbound.Release()
+	}
+}
+
+func (s *Session) wake() {
+	if s.conn == nil {
+		return
+	}
+	if s.engine == nil {
+		s.engine = fallbackEngine
+		s.engine.start()
+	}
+	for {
+		st := s.writeState.Load()
+		if st == writeClosed || st == writeQueued || st == writeRunning {
+			return
+		}
+		if s.writeState.CompareAndSwap(writeIdle, writeQueued) {
+			s.engine.submit(s)
+			return
+		}
+	}
+}
+
+// writeScratch is reused by one worker across sessions so batches stay off the heap.
+type writeScratch struct {
+	frames [maxCoalesceFrames]outFrame
+	wires  [maxCoalesceFrames][]byte
+}
+
+func (s *Session) runQueuedWrites(scratch *writeScratch) {
+	if !s.writeState.CompareAndSwap(writeQueued, writeRunning) {
+		if s.writeState.Load() == writeClosed {
+			s.finishExit()
+		}
+		return
+	}
+	s.drainWrites(scratch)
+	select {
+	case <-s.done:
+		s.writeState.Store(writeClosed)
+		s.finishExit()
+		return
+	default:
+	}
+	if s.writeState.CompareAndSwap(writeRunning, writeIdle) {
+		if s.outbound != nil && s.outbound.Size() > 0 {
+			s.wake()
+		}
+		return
+	}
+	s.writeState.Store(writeClosed)
+	s.finishExit()
+}
+
+func (s *Session) drainWrites(ws *writeScratch) {
+	if ws == nil {
+		ws = new(writeScratch)
+	}
+	scratch := ws.frames[:]
 	for {
 		select {
 		case <-s.done:
 			return
 		default:
-			msg, err := s.outbound.Get()
-			if err != nil {
-				time.Sleep(sleepDuration)
-				continue
+		}
+		n := 0
+		if s.outbound != nil {
+			n = s.outbound.take(scratch)
+		}
+		if n == 0 {
+			return
+		}
+		started := time.Now()
+		if s.engine != nil {
+			s.engine.beginWrite(s)
+		} else {
+			s.writeStarted.Store(started.UnixNano())
+		}
+		queuedAt := scratch[0].queuedAt
+		err := s.writeBatch(context.Background(), scratch[:n], ws.wires[:])
+		observeOutbound(queuedAt, started, time.Now())
+		if time.Since(started) > slowWriteAfter {
+			s.slow.Store(true)
+		} else {
+			s.slow.Store(false)
+		}
+		if s.engine != nil {
+			s.engine.endWrite(s)
+		} else {
+			s.writeStarted.Store(0)
+		}
+		if s.deadlineArmed.Load() {
+			s.clearWriteDeadline()
+		}
+		for i := 0; i < n; i++ {
+			releaseRef(scratch[i].buf)
+		}
+		clear(scratch[:n])
+		if err != nil {
+			if s.stats != nil {
+				s.stats.writeErrors.Add(1)
 			}
-
-			if err := msg.WriteConn(ctx, s.conn); err != nil {
-				s.outbound.GetAdv()
-				continue
-			}
-
-			s.outbound.GetAdv()
+			s.Close()
+			return
+		}
+		if s.slow.Load() {
+			return
 		}
 	}
 }
 
-// Close closes the session
-func (s *Session) Close() {
-	select {
-	case <-s.done:
-		// Already closed
+func (s *Session) armWriteDeadline() {
+	if s.stallLimit <= 0 || s.deadlineConn == nil {
 		return
-	default:
+	}
+	s.deadlineArmed.Store(true)
+	_ = s.deadlineConn.SetWriteDeadline(time.Now().Add(s.stallLimit))
+}
+
+func (s *Session) clearWriteDeadline() {
+	if !s.deadlineArmed.Swap(false) {
+		return
+	}
+	if s.deadlineConn != nil {
+		_ = s.deadlineConn.SetWriteDeadline(time.Time{})
+	}
+}
+
+func (s *Session) finishExit() {
+	s.exitOnce.Do(func() {
+		s.recycleOutbound()
+		if s.exited != nil {
+			close(s.exited)
+		}
+	})
+}
+
+func (s *Session) writeBatch(ctx context.Context, frames []outFrame, wires [][]byte) error {
+	if len(frames) == 0 {
+		return nil
+	}
+	if s.framesWriter != nil && len(frames) > 1 {
+		if len(frames) > len(wires) {
+			wires = make([][]byte, len(frames))
+		} else {
+			wires = wires[:len(frames)]
+		}
+		for i := range frames {
+			wires[i] = frames[i].bytes()
+		}
+		err := s.framesWriter.WriteFrames(ctx, wires)
+		clear(wires)
+		return err
+	}
+	for i := range frames {
+		if err := s.conn.WriteFrame(ctx, frames[i].bytes()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Session) stopLoop() {
+	s.closeOnce.Do(func() {
 		close(s.done)
+		prev := s.writeState.Swap(writeClosed)
+		if prev == writeIdle {
+			s.finishExit()
+			return
+		}
+		if prev == writeQueued && s.engine != nil {
+			s.engine.submit(s)
+		}
+	})
+}
+
+// Close closes the session and its connection. It is safe to call more than once.
+func (s *Session) Close() {
+	s.stopLoop()
+	s.connOnce.Do(func() {
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
+	})
+}
+
+// release stops the write loop. It does not close the connection.
+// Conn.close invokes the disconnect handler, and that handler must not call
+// Conn.Close again or it deadlocks on Conn.closeOnce.
+func (s *Session) release() {
+	s.stopLoop()
+}
+
+func (s *Session) waitExit() {
+	if s.exited == nil {
+		return
 	}
-	if s.conn != nil {
-		_ = s.conn.Close()
-	}
+	<-s.exited
 }
 
 // Set is used to store a new key/value pair exclusively for this session.

@@ -20,4 +20,7 @@ var (
 
 	// conn
 	ErrConnNil = errors.New("connection is nil")
+
+	// outbound
+	ErrWriteStalled = errors.New("session write stalled")
 )

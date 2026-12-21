@@ -46,9 +46,8 @@ fi
 print_status $BLUE "🧪 Running unit tests with coverage..."
 TEST_START_TIME=$(date +%s)
 
-# Run tests without race detector by default (can be enabled via environment variable)
-# Use short mode to exclude performance tests
-if [ "${ENABLE_RACE_TESTS:-false}" = "true" ]; then
+# Run tests with the race detector. Set ENABLE_RACE_TESTS=false to skip it.
+if [ "${ENABLE_RACE_TESTS:-true}" = "true" ]; then
     TEST_ARGS="-v -race -short -coverprofile=scripts/out/coverage/coverage.out -covermode=atomic"
     print_status $BLUE "🏁 Race detection enabled"
 else

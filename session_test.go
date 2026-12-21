@@ -11,15 +11,21 @@ import (
 	"time"
 )
 
+func mustRequest() *http.Request {
+	req, _ := http.NewRequest("GET", "https://github.com/heyehang", nil)
+	return req
+}
+
 // Mock connection for testing writeLoop functionality
 type mockConnInterface struct {
-	writeFunc    func(ctx context.Context, messageType int, data []byte) error
-	readFunc     func() (messageType int, data []byte, err error)
-	closeFunc    func() error
-	remoteAddr   string
-	localAddr    string
-	writeHistory []writeCall
-	mu           sync.Mutex
+	writeFunc     func(ctx context.Context, messageType int, data []byte) error
+	readFunc      func() (messageType int, data []byte, err error)
+	closeFunc     func() error
+	remoteAddr    string
+	localAddr     string
+	writeHistory  []writeCall
+	deadlineCalls atomic.Int32
+	mu            sync.Mutex
 }
 
 type writeCall struct {
@@ -34,6 +40,23 @@ func newMockConn() *mockConnInterface {
 		localAddr:    "127.0.0.1:9090",
 		writeHistory: make([]writeCall, 0),
 	}
+}
+
+func (m *mockConnInterface) WriteFrame(ctx context.Context, frame []byte) error {
+	payload, ok := serverFramePayload(frame)
+	if !ok {
+		return ErrProtoPackLen
+	}
+	return m.WriteMessage(ctx, MessageBinary, nil, payload)
+}
+
+func (m *mockConnInterface) WriteFrames(ctx context.Context, frames [][]byte) error {
+	for _, frame := range frames {
+		if err := m.WriteFrame(ctx, frame); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *mockConnInterface) WriteMessage(ctx context.Context, messageType int, header []byte, body []byte) error {
@@ -77,6 +100,11 @@ func (m *mockConnInterface) Close() error {
 	return nil
 }
 
+func (m *mockConnInterface) SetWriteDeadline(t time.Time) error {
+	m.deadlineCalls.Add(1)
+	return nil
+}
+
 func (m *mockConnInterface) RemoteAddr() string {
 	return m.remoteAddr
 }
@@ -95,13 +123,8 @@ func (m *mockConnInterface) GetWriteHistory() []writeCall {
 
 // safeClose safely closes a session for testing (handles nil conn)
 func safeClose(session *Session) {
-	if session.done != nil {
-		select {
-		case <-session.done:
-			// Already closed
-		default:
-			close(session.done)
-		}
+	if session != nil {
+		session.Close()
 	}
 }
 
@@ -160,7 +183,7 @@ func TestNewSessionWithConfigAndInterfaces(t *testing.T) {
 	mockRing := NewRing(config.RingConfig.RingSize)
 
 	// Test newSessionWithConfigAndInterfaces
-	session := newSessionWithConfigAndInterfaces(mockConn, req, tags, metaData, config, mockRing)
+	session := newSessionWithConfigAndInterfaces(mockConn, req, tags, metaData, config, mockRing, nil, nil)
 	defer safeClose(session)
 
 	// Verify basic fields
@@ -207,7 +230,7 @@ func TestNewSessionWithConfigAndInterfaces_NilInputs(t *testing.T) {
 	mockRing := NewRing(config.RingConfig.RingSize)
 
 	// Test with nil tags and metadata
-	session := newSessionWithConfigAndInterfaces(mockConn, req, nil, nil, config, mockRing)
+	session := newSessionWithConfigAndInterfaces(mockConn, req, nil, nil, config, mockRing, nil, nil)
 	defer safeClose(session)
 
 	// Verify nil tags are handled
@@ -239,7 +262,7 @@ func TestNewSessionWithConfig(t *testing.T) {
 	mockConn := newMockConn()
 
 	// Test newSessionWithConfig (which calls newSessionWithConfigAndInterfaces)
-	session := newSessionWithConfig(mockConn, req, tags, metaData, config)
+	session := newSessionWithConfig(mockConn, req, tags, metaData, config, nil, nil)
 	defer safeClose(session)
 
 	// Verify basic functionality
@@ -370,11 +393,14 @@ func TestSession_SendBinary(t *testing.T) {
 				return
 			}
 
-			// Verify proto is in outbound ring
-			msg, err := session.outbound.Get()
+			frame, err := session.outbound.Peek(0)
 			if err != nil {
 				t.Errorf("Proto not added to outbound ring: %v", err)
 				return
+			}
+			msg, err := decodeOutFrame(frame)
+			if err != nil {
+				t.Fatal(err)
 			}
 
 			if msg.Version != tt.version {
@@ -586,19 +612,16 @@ func TestSession_writeLoopWithConfig(t *testing.T) {
 	t.Run("Normal operation", func(t *testing.T) {
 		mockConn := newMockConn()
 		config := DefaultConfig().SessionConfig
-		session := createMockSessionWithConn("test-session", mockConn, config)
+		session := newSessionWithConfig(mockConn, mustRequest(), nil, nil, config, nil, nil)
+		defer session.Close()
 
-		// Add some messages to the ring buffer
 		ctx := context.Background()
 		session.SendBinary(ctx, 1, 100, 1, []byte("test proto 1"))
 		session.SendBinary(ctx, 2, 200, 2, []byte{0x01, 0x02})
 
-		// Start writeLoop in goroutine
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			// Run writeLoop for a short time
-			go session.writeLoopWithConfig(config)
 			time.Sleep(50 * time.Millisecond)
 			session.Close()
 		}()
@@ -624,17 +647,14 @@ func TestSession_writeLoopWithConfig(t *testing.T) {
 		}
 
 		config := DefaultConfig().SessionConfig
-		session := createMockSessionWithConn("test-session", mockConn, config)
+		session := newSessionWithConfig(mockConn, mustRequest(), nil, nil, config, nil, nil)
 
-		// Add a proto to the ring buffer
 		ctx := context.Background()
 		session.SendBinary(ctx, 1, 100, 1, []byte("test proto"))
 
-		// Start writeLoop in goroutine
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			go session.writeLoopWithConfig(config)
 			time.Sleep(50 * time.Millisecond)
 			session.Close()
 		}()
@@ -655,13 +675,11 @@ func TestSession_writeLoopWithConfig(t *testing.T) {
 		config := DefaultConfig().SessionConfig
 		// Use very short sleep duration for faster test
 		config.WriteLoopSleepDuration = 1 * time.Millisecond
-		session := createMockSessionWithConn("test-session", mockConn, config)
+		session := newSessionWithConfig(mockConn, mustRequest(), nil, nil, config, nil, nil)
 
-		// Start writeLoop without adding any messages
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			go session.writeLoopWithConfig(config)
 			time.Sleep(20 * time.Millisecond)
 			session.Close()
 		}()
@@ -683,15 +701,12 @@ func TestSession_writeLoopWithConfig(t *testing.T) {
 	t.Run("Session close during operation", func(t *testing.T) {
 		mockConn := newMockConn()
 		config := DefaultConfig().SessionConfig
-		session := createMockSessionWithConn("test-session", mockConn, config)
+		session := newSessionWithConfig(mockConn, mustRequest(), nil, nil, config, nil, nil)
 
-		// Add messages continuously and close during operation
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			go session.writeLoopWithConfig(config)
 
-			// Add some messages
 			ctx := context.Background()
 			for i := 0; i < 5; i++ {
 				session.SendBinary(ctx, 1, 100, int32(i), []byte("test"))
@@ -814,19 +829,16 @@ func TestSession_ErrorHandling(t *testing.T) {
 
 		config := DefaultConfig().SessionConfig
 		config.WriteLoopSleepDuration = 1 * time.Millisecond
-		session := createMockSessionWithConn("test-session", mockConn, config)
+		session := newSessionWithConfig(mockConn, mustRequest(), nil, nil, config, nil, nil)
 
-		// Add messages to the ring buffer
 		ctx := context.Background()
 		session.SendBinary(ctx, 1, 100, 1, []byte("message1"))
 		session.SendBinary(ctx, 1, 100, 2, []byte("message2"))
 		session.SendBinary(ctx, 1, 100, 3, []byte("message3"))
 
-		// Start writeLoop
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			go session.writeLoopWithConfig(config)
 			time.Sleep(50 * time.Millisecond)
 			session.Close()
 		}()
@@ -838,9 +850,14 @@ func TestSession_ErrorHandling(t *testing.T) {
 			t.Fatal("writeLoop test timed out")
 		}
 
-		// Verify that writeLoop handled errors gracefully and continued processing
-		if writeErrors < 3 {
-			t.Errorf("Expected at least 3 write attempts, got %d", writeErrors)
+		// A write failure closes the session instead of skipping to the next message.
+		select {
+		case <-session.done:
+		default:
+			t.Fatal("write error should close the session")
+		}
+		if writeErrors != 1 {
+			t.Errorf("write attempts = %d, want 1", writeErrors)
 		}
 	})
 
@@ -894,10 +911,7 @@ func TestSession_ConcurrentWriteLoop(t *testing.T) {
 		mockConn := newMockConn()
 		config := DefaultConfig().SessionConfig
 		config.WriteLoopSleepDuration = 1 * time.Millisecond
-		session := createMockSessionWithConn("test-session", mockConn, config)
-
-		// Start writeLoop
-		go session.writeLoopWithConfig(config)
+		session := newSessionWithConfig(mockConn, mustRequest(), nil, nil, config, nil, nil)
 
 		const numMessages = 100
 		const numSenders = 10
@@ -945,14 +959,12 @@ func TestSession_ConcurrentWriteLoop(t *testing.T) {
 	t.Run("Concurrent Send with ring buffer contention", func(t *testing.T) {
 		// Use a small ring buffer to force contention
 		config := DefaultConfig().SessionConfig
-		config.RingConfig.RingSize = 2                        // Very small ring
-		config.WriteLoopSleepDuration = 10 * time.Millisecond // Slow processing
+		config.RingConfig.RingSize = 2 // Very small ring
 
 		mockConn := newMockConn()
-		session := createMockSessionWithConn("test-session", mockConn, config)
-
-		// Start writeLoop
-		go session.writeLoopWithConfig(config)
+		session := newSessionWithConfigAndInterfaces(mockConn, mustRequest(), nil, nil, config, NewRing(2), nil, nil)
+		// Stall the conn so the worker holds at most one batch and the ring fills.
+		mockConn.mu.Lock()
 
 		const numSenders = 5
 		const numMessages = 10
@@ -980,6 +992,7 @@ func TestSession_ConcurrentWriteLoop(t *testing.T) {
 		}
 
 		wg.Wait()
+		mockConn.mu.Unlock()
 
 		// Close session
 		time.Sleep(50 * time.Millisecond)
@@ -1007,10 +1020,7 @@ func TestSession_ConcurrentWriteLoop(t *testing.T) {
 		mockConn := newMockConn()
 		config := DefaultConfig().SessionConfig
 		config.WriteLoopSleepDuration = 100 * time.Nanosecond // Very fast processing
-		session := createMockSessionWithConn("test-session", mockConn, config)
-
-		// Start writeLoop
-		go session.writeLoopWithConfig(config)
+		session := newSessionWithConfig(mockConn, mustRequest(), nil, nil, config, nil, nil)
 
 		const duration = 50 * time.Millisecond
 		messagesAdded := int64(0)

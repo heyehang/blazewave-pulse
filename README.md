@@ -1,267 +1,134 @@
-# 🔥 BlazeWave Pulse
+# BlazeWave Pulse
 
-[![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go&logoColor=white)](https://golang.org)
+[![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat&logo=go&logoColor=white)](https://golang.org)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE.txt)
-[![Test Coverage](https://img.shields.io/badge/Coverage-85.2%25-brightgreen.svg)](https://github.com/heyehang/blazewave-pulse)
-[![BlazeWave](https://img.shields.io/badge/Built%20on-BlazeWave%20v1.2.0-orange.svg)](https://github.com/heyehang/blazewave)
+[![Built on BlazeWave](https://img.shields.io/badge/Built%20on-BlazeWave-orange.svg)](https://github.com/heyehang/blazewave)
 
-> **Ultra-high-performance, event-driven WebSocket server framework** 🚀
+English | [中文](README_zh.md)
 
-[English](README.md) | [中文](README_zh.md)
+BlazeWave Pulse is a WebSocket server framework for Go that broadcasts one encoded frame to many sessions.
 
-## 📖 Introduction
+## Install
 
-BlazeWave Pulse is a production-ready WebSocket server framework built on top of [BlazeWave](https://github.com/heyehang/blazewave). It provides enterprise-grade real-time communication capabilities with binary protocol optimization, intelligent session management, and comprehensive broadcasting features.
-
-### BlazeWave vs BlazeWave Pulse
-
-**BlazeWave** is a high-performance, event-driven WebSocket library designed as a network infrastructure layer. It provides the core networking primitives, zero-copy I/O operations, and low-level WebSocket protocol handling. BlazeWave focuses on raw performance and minimal overhead, offering developers the fundamental building blocks for WebSocket communication.
-
-**BlazeWave Pulse** is an enterprise-grade application framework built on top of BlazeWave. It provides higher-level abstractions including session management, broadcasting systems, event handling, and production-ready features. While BlazeWave handles the network transport layer, BlazeWave Pulse handles the application logic layer.
-
-BlazeWave Pulse is not meant to replace BlazeWave, but rather to provide developers with a ready-to-use solution for building real-time applications. It leverages BlazeWave's performance advantages while adding the enterprise features needed for production deployments. Developers can use BlazeWave Pulse to quickly build chat systems, real-time collaboration tools, live streaming applications, and other WebSocket-based services without dealing with low-level networking complexities.
-
-## ✨ Features
-
-- **🚀 Ultra-High Performance**: Built on BlazeWave's zero-copy architecture, achieving exceptional performance through minimized memory allocation, reduced GC pressure, and optimized I/O operations
-- **⚡ Smart Memory Management**: Cache-line aligned lock-free ring buffers with dynamic pool selection for optimal load distribution across CPU cores
-- **🎯 Event-Driven Architecture**: Intuitive and flexible event system with middleware support, simplifying real-time application development
-- **🛡️ Production Ready**: Hash-distributed bucket session management (FNV-1a algorithm), built-in heartbeat mechanism ensuring connection health
-- **🔧 Developer Friendly**: Clean and type-safe API, binary protocol optimization, extensive examples and demos
-- **🌐 Real-time Broadcasting**: Multiple broadcasting strategies (all, tags, specific sessions) with session metadata and tagging system
-- **📊 Connection Management**: Unified WebSocket connection lifecycle handling, protocol compliance guarantee, graceful error handling
-
-### 🏗️ Architecture Components
-
-**🏗️ BlazeWave Pulse Architecture Design**
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        BlazeWave Pulse Core Architecture                    │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────────────┐    ┌─────────────────┐    ┌──────────────────┐         │
-│  │  Application    │    │   Session       │    │   Protocol       │         │
-│  │ • Event System  │◄──►│ • Bucket Mgmt   │◄──►│ • Binary Proto   │         │
-│  │ • Broadcasting  │    │ • Ring Buffer   │    │ • Message Pool   │         │
-│  │ • Middleware    │    │ • Hash Dist.    │    │ • Zero-Copy I/O  │         │
-│  └─────────────────┘    └─────────────────┘    └──────────────────┘         │
-│           │                       │                       │                 │
-│           ▼                       ▼                       ▼                 │
-│  ┌─────────────────┐    ┌─────────────────┐    ┌──────────────────┐         │
-│  │ Infrastructure  │    │ Optimization    │    │ Network Layer    │         │
-│  │ • Dynamic Pools │    │ • Round-Robin   │    │ • BlazeWave Core │         │
-│  │ • Load Balance  │    │ • Cache-Line    │    │ • WebSocket      │         │
-│  │ • Zero-Contention│   │ • Lock-Free     │    │ • HTTP Upgrade   │         │
-│  └─────────────────┘    └─────────────────┘    └──────────────────┘         │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
+```sh
+go get github.com/heyehang/blazewave-pulse/v2
 ```
 
-## 📦 Installation
+## Highlights
 
-```bash
-go get github.com/heyehang/blazewave-pulse
-```
+- Broadcast encodes once: every target session shares one reference-counted frame
+- No write goroutine per connection: shared write workers coalesce up to 16 frames / 64 KiB into one `WriteFrames` call
+- Slow clients are isolated in a separate worker pool and closed after a [write stall](docs/reference/errors-and-stats.md)
+- [Send](docs/how-to/broadcast.md) to everyone, everyone else, a list of session keys or session tags
+- O(1) session add and remove; the full snapshot is rebuilt lazily at broadcast time, and tags use a reverse index
+- Sessions are registered before the read loop starts, so the first message always finds its session
+- [16-byte binary protocol](docs/reference/protocol.md) with bounds-checked parsing
+- About 15 KiB per connection by default, about 11 KiB [tuned for scale](docs/how-to/tune-for-scale.md)
+- [Stats](docs/reference/errors-and-stats.md) for session count, queue growth and overflow, write errors and write stalls
+- [Deployment guide](docs/how-to/deploy-linux.md) for Ubuntu 24.04
+- No third-party runtime dependencies besides BlazeWave
 
-## 🚀 Quick Start
+Architecture, sequences and per-connection memory are covered in [architecture](docs/understanding/architecture.md) and [data structures](docs/understanding/data-structures.md).
 
-### Basic Server Setup
+## Roadmap
+
+- [ ] Load tests over TCP on Linux hardware, and side-by-side comparisons with other frameworks ([plan](bench/results/2026-12-20-linux-plan.md))
+- [ ] Enforce `MaxBodySize` on outbound bodies
+- [ ] Lower per-message CPU at low message rates ([details](docs/understanding/performance.md))
+
+## Examples
+
+Run the examples from the `examples` directory. Both use the 16-byte binary protocol with a JSON body.
+
+| [Chat](examples/chat/) | [Shared mascot](examples/shared-mascot/) |
+| --- | --- |
+| ![Chat demo](examples/chat/static/chat_example.gif) | ![Shared mascot demo](examples/shared-mascot/static/mascot.gif) |
+| `cd examples && go run ./chat`, then open <http://localhost:8880> | `cd examples && go run ./shared-mascot`, then open <http://localhost:8881> |
+| Group chat with generated usernames, join and leave notices and auto-reconnect | Many users steer one Go mascot by mouse or drag; positions sync live |
+
+### Server
 
 ```go
-package main
+pulse := blazewavepulse.New()
 
-import (
-    "context"
-    "log"
-    "net/http"
-    "github.com/heyehang/blazewave-pulse"
-)
+pulse.OnConnect(func(ctx context.Context, s *blazewavepulse.Session) error {
+	log.Printf("connected: %s", s.Key())
+	return nil
+})
 
-func main() {
-    // Create BlazeWave Pulse server with default configuration
-    pulse := blazewavepulse.New()
-    
-    // Register event handlers
-    pulse.OnConnect(func(ctx context.Context, session *blazewavepulse.Session) error {
-        log.Printf("New session connected: %s", session.Key())
-        return nil
-    })
-    
-    pulse.OnBinaryMessage(func(ctx context.Context, session *blazewavepulse.Session, proto *blazewavepulse.Proto) error {
-        log.Printf("Received message: op=%d, seq=%d, body=%s", 
-            proto.Operation, proto.Sequence, string(proto.Body))
-        
-        // Echo back to all sessions
-        return pulse.Broadcast(ctx, proto)
-    })
-    
-    pulse.OnClose(func(ctx context.Context, session *blazewavepulse.Session, code blazewave.StatusCode, reason string) error {
-        log.Printf("Session disconnected: %s", session.Key())
-        return nil
-    })
-    
-    // Setup HTTP handler
-    http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-        if err := pulse.HandleRequest(w, r); err != nil {
-            log.Printf("WebSocket upgrade failed: %v", err)
-        }
-    })
-    
-    log.Println("BlazeWave Pulse server starting on :8080")
-    log.Fatal(http.ListenAndServe(":8080", nil))
-}
+pulse.OnBinaryMessage(func(ctx context.Context, s *blazewavepulse.Session, p *blazewavepulse.Proto) error {
+	// p.Body is reused by the next message; Broadcast copies it.
+	return pulse.Broadcast(ctx, p)
+})
+
+http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+	// HandleRequest returns once the handshake is done; the session stays open.
+	if err := pulse.HandleRequest(w, r); err != nil {
+		log.Printf("upgrade: %v", err)
+	}
+})
+log.Fatal(http.ListenAndServe(":8080", nil))
 ```
 
-### Advanced Configuration
+### Client (browser)
 
-```go
-package main
+```js
+const ws = new WebSocket("ws://localhost:8080/ws");
+ws.binaryType = "arraybuffer";
 
-import (
-    "time"
-    "github.com/heyehang/blazewave-pulse"
-)
-
-func main() {
-    // Custom configuration
-    config := &blazewavepulse.Config{
-        BucketCount:       64,                    // 64 buckets for better distribution
-        HeartbeatInterval: 30 * time.Second,      // 30s heartbeat interval
-        HeartbeatTimeout:  10 * time.Second,      // 10s heartbeat timeout
-        SessionConfig: &blazewavepulse.SessionConfig{
-            WriteLoopSleepDuration: 50 * time.Microsecond, // Optimized sleep duration
-            RingConfig: &blazewavepulse.RingConfig{
-                RingSize: 15, // Larger ring buffer for high-throughput scenarios
-            },
-        },
-    }
-    
-    // Create server with custom configuration
-    pulse := blazewavepulse.NewBlazeWavePulse(config)
-    
-    // ... rest of the setup
-}
-```
-
-### Broadcasting Examples
-
-```go
-// Broadcast to all sessions
-proto := &blazewavepulse.Proto{
-    Version:   1,
-    Operation: 1, // MESSAGE
-    Sequence:  1,
-    Body:      []byte(`{"message": "Hello, World!"}`),
-}
-pulse.Broadcast(ctx, proto)
-
-// Broadcast to specific sessions
-sessionKeys := []string{"session1", "session2", "session3"}
-pulse.BroadcastToSessionKeys(ctx, proto, sessionKeys)
-
-// Broadcast to sessions with specific tags
-pulse.BroadcastToSessionTags(ctx, proto, "premium", "vip")
-
-// Broadcast to all except one session
-pulse.BroadcastOthers(ctx, proto, "excludeSessionKey")
-
-// Send to specific session
-pulse.SendToSessionKey(ctx, "targetSessionKey", proto)
-```
-
-## 📊 Performance Benchmarks
-
-For detailed performance benchmark reports, metrics, and flame graph analysis, please refer to:
-
-**[📊 Complete Performance Benchmark Report](./scripts/benchmark/README.md)**
-
-
-## 🔧 API Reference
-
-### Core Types
-
-```go
-// BlazeWavePulse - Main server instance
-type BlazeWavePulse struct { ... }
-
-// Session - Represents a client session
-type Session struct { ... }
-
-// Proto - Binary protocol message
-type Proto struct {
-    Version   int32  `json:"ver"`
-    Operation int32  `json:"op"`
-    Sequence  int32  `json:"seq"`
-    Body      []byte `json:"body"`
+function encode(op, seq, text) {
+  const body = new TextEncoder().encode(text);
+  const buf = new ArrayBuffer(16 + body.length);
+  const v = new DataView(buf);
+  v.setUint32(0, 16 + body.length); // packLen
+  v.setUint16(4, 16);               // headerLen
+  v.setUint16(6, 1);                // ver
+  v.setUint32(8, op);               // op
+  v.setUint32(12, seq);             // seq
+  new Uint8Array(buf, 16).set(body);
+  return buf;
 }
 
-// Config - Server configuration
-type Config struct {
-    BucketCount       int
-    HeartbeatInterval time.Duration
-    HeartbeatTimeout  time.Duration
-    SessionConfig     *SessionConfig
-}
+ws.onmessage = (e) => console.log("recv:", new TextDecoder().decode(new Uint8Array(e.data, 16)));
+ws.onopen = () => ws.send(encode(1, 1, "hello"));
 ```
 
-### Key Methods
+The full walkthrough is in the [quick start](docs/start/quickstart.md).
 
-```go
-// Server lifecycle
-func New() *BlazeWavePulse
-func NewBlazeWavePulse(config *Config, options ...BlazeWavePulseOption) *BlazeWavePulse
+## Comparison
 
-// Request handling
-func (bwp *BlazeWavePulse) HandleRequest(w http.ResponseWriter, r *http.Request) error
-func (bwp *BlazeWavePulse) HandleRequestWithProperties(w http.ResponseWriter, r *http.Request, tags map[string]struct{}, metaData map[string]any) error
+### BlazeWave
 
-// Broadcasting
-func (bwp *BlazeWavePulse) Broadcast(ctx context.Context, proto *Proto) error
-func (bwp *BlazeWavePulse) BroadcastOthers(ctx context.Context, proto *Proto, excludeSessionKey string) error
-func (bwp *BlazeWavePulse) BroadcastToSessionKeys(ctx context.Context, proto *Proto, sessionKeys []string, tags ...string) error
-func (bwp *BlazeWavePulse) BroadcastToSessionTags(ctx context.Context, proto *Proto, tags ...string) error
+Use [BlazeWave](https://github.com/heyehang/blazewave) directly when you need text messages, your own wire format, a Go client, or per-connection logic without sessions. Pulse adds the session table, the binary protocol and the shared-frame broadcast engine on top of it.
 
-// Session management
-func (bwp *BlazeWavePulse) GetSession(key string) (*Session, bool)
-func (bwp *BlazeWavePulse) CloseSession(key string)
-func (bwp *BlazeWavePulse) GetSessionCount() int
-func (bwp *BlazeWavePulse) GetAllSessions() map[string]*Session
+### Hub with a writer goroutine per client
 
-// Event handlers
-func (bwp *BlazeWavePulse) OnConnect(handlers ...func(ctx context.Context, session *Session) error)
-func (bwp *BlazeWavePulse) OnBinaryMessage(handlers ...func(ctx context.Context, session *Session, proto *Proto) error)
-func (bwp *BlazeWavePulse) OnClose(handlers ...func(ctx context.Context, session *Session, code blazewave.StatusCode, reason string) error)
-```
+The common hub pattern, as in the [gorilla/websocket chat example](https://github.com/gorilla/websocket/tree/main/examples/chat), gives each client a send channel and a writer goroutine, and each writer frames the message for its own connection. Pulse encodes a broadcast once, shares the frame across sessions, and writes from a fixed pool of workers. The two have not been benchmarked side by side.
 
-## 📚 Available Demo
+## Performance at a glance
 
-Check out our interactive examples:
+Apple M1 Max, 4 server cores, Unix socket, 64 B broadcast to all sessions:
 
-- **[Chat Demo](./examples/chat/)**: Real-time chat application with user management
-- ![Chat Demo](/examples/chat/static/chat_example.gif)
-- **[Shared Mascot](./examples/shared-mascot/)**: Collaborative mascot movement demo
-- ![Mascot Demo Animation](/examples/shared-mascot/static/mascot.gif)
-- **[More Examples](./examples/README.md)**: Complete list of available demos
+| Metric | Value |
+| --- | --- |
+| Throughput knee | ~610k deliveries/s at 1k–4k connections; 500–600k/s at 100k; ~400k/s at 200k |
+| Arrival p99 | 3.0 ms at 1024 connections × 400/s |
+| Memory per connection | 14.9 KiB default, 11.3 KiB low-memory config |
+| Soak | 10k connections for 30 min and 200k for 10 min: no loss, no leaks |
 
+Not yet measured over TCP on Linux hardware. See [benchmarks](bench/README.md) and [performance](docs/understanding/performance.md).
 
-## 🙏 Acknowledgments
+## Documentation
 
-- Built on top of [BlazeWave](https://github.com/heyehang/blazewave) - The high-performance WebSocket library
-- Inspired by modern real-time communication patterns
-- Designed for production-scale applications
+| | |
+| --- | --- |
+| [Quick start](docs/start/quickstart.md) | First steps |
+| [How-to guides](docs/README.md) | Broadcast and targeted sends, tuning memory for scale, deploying on Ubuntu 24.04, running load tests |
+| [Reference](docs/reference/api.md) | API, config, wire protocol, errors and stats, load-test variables |
+| [Understanding](docs/understanding/architecture.md) | Architecture and sequences, data structures, performance, design decisions |
+| [Benchmarks](bench/README.md) | Method, knee rules, results |
+| [Changes](CHANGES.md) | Changes, fixes, known issues |
 
-## ⭐ Star History
+## License
 
-[![Star History Chart](https://api.star-history.com/svg?repos=heyehang/blazewave-pulse&type=Date)](https://star-history.com/#heyehang/blazewave-pulse&Date)
-
----
-
-<div align="center">
-
-**BlazeWave Pulse** - Where Performance Meets Real-Time ⚡
-
-[![GitHub stars](https://img.shields.io/github/stars/heyehang/blazewave-pulse?style=social)](https://github.com/heyehang/blazewave-pulse)
-[![GitHub forks](https://img.shields.io/github/forks/heyehang/blazewave-pulse?style=social)](https://github.com/heyehang/blazewave-pulse)
-
-</div>
+[Apache 2.0](LICENSE.txt)

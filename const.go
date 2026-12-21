@@ -7,6 +7,10 @@ const (
 const (
 	// DefaultBuckets is the default number of session buckets
 	DefaultBuckets = 32
+
+	// DefaultReadBufferSize is the default per-connection read buffer. It
+	// holds a full frame at MaxBodySize in at most two reads.
+	DefaultReadBufferSize = 4096
 )
 
 const (

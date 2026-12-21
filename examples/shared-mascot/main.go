@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"sync"
 
-	blazewavepulse "heyehang/blazewave-pulse"
+	blazewavepulse "github.com/heyehang/blazewave-pulse/v2"
 
-	"github.com/heyehang/blazewave"
-	"github.com/heyehang/blazewave/examples/internal"
+	"github.com/heyehang/blazewave-pulse/examples/internal"
+	"github.com/heyehang/blazewave/v2"
 )
 
 // SharedMascotServer manages the shared mascot application using the optimized base server

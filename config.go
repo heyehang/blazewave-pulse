@@ -13,13 +13,25 @@ type Config struct {
 
 	// HeartbeatInterval sets the interval for heartbeat ping messages.
 	// If set to 0, heartbeat is disabled.
-	// Default is 0 (disabled).
+	// Default is 8 seconds.
 	HeartbeatInterval time.Duration `json:"heartbeat_interval,omitempty"`
 
 	// HeartbeatTimeout sets the timeout for heartbeat pong responses.
 	// If no pong is received within this timeout, the connection is closed.
 	// Default is 10 seconds.
 	HeartbeatTimeout time.Duration `json:"heartbeat_timeout,omitempty"`
+
+	// ReadBufferSize is the read buffer each connection holds for its whole
+	// life, in bytes. Frames larger than the buffer are still read in full.
+	// Ignored when the ring pool is supplied with WithBlazeWavePulsePool.
+	// Default is 4096.
+	ReadBufferSize int `json:"read_buffer_size,omitempty"`
+
+	// DiscardRequest stops sessions from keeping the upgrade *http.Request,
+	// which holds its headers, URL and context (about 1.5 KiB per
+	// connection). Session.Request then returns nil; copy what you need into
+	// the session metadata instead.
+	DiscardRequest bool `json:"discard_request,omitempty"`
 
 	// Session configuration
 	SessionConfig *SessionConfig `json:"session_config"`
@@ -30,27 +42,38 @@ type SessionConfig struct {
 	// WriteLoopSleepDuration is the sleep duration when no messages are available
 	WriteLoopSleepDuration time.Duration `json:"write_loop_sleep_duration"`
 
+	// WriteStallLimit is how long a write may block before new messages fail
+	// with ErrWriteStalled. After that limit the session is closed.
+	WriteStallLimit time.Duration `json:"write_stall_limit"`
+
 	// Ring buffer configuration
 	RingConfig *RingConfig `json:"ring_config"`
 }
 
 // RingConfig defines ring buffer configuration
 type RingConfig struct {
-	// DefaultRingSize is the default size for session ring buffers
+	// RingSize is the starting size for session ring buffers.
 	RingSize int `json:"ring_size"`
+
+	// MaxRingSize is the cap for doubling growth when the ring is full.
+	// Growth returns the previous slot array to a process-held free list.
+	MaxRingSize int `json:"max_ring_size"`
 }
 
 // DefaultConfig returns a configuration with sensible defaults
 func DefaultConfig() *Config {
 	return &Config{
 		BucketCount:       DefaultBuckets,
-		HeartbeatInterval: 0,
-		HeartbeatTimeout:  0,
+		HeartbeatInterval: 8 * time.Second,
+		HeartbeatTimeout:  10 * time.Second,
+		ReadBufferSize:    DefaultReadBufferSize,
 		SessionConfig: &SessionConfig{
 			RingConfig: &RingConfig{
-				RingSize: 7,
+				RingSize:    7,
+				MaxRingSize: 1024,
 			},
 			WriteLoopSleepDuration: 100 * time.Microsecond,
+			WriteStallLimit:        30 * time.Second,
 		},
 	}
 }
@@ -70,15 +93,37 @@ func (c *Config) Validate() error {
 	}
 
 	if c.HeartbeatTimeout < 0 {
-		c.HeartbeatTimeout = 2 * time.Second
+		c.HeartbeatTimeout = 10 * time.Second
+	}
+
+	if c.ReadBufferSize <= 0 {
+		c.ReadBufferSize = DefaultReadBufferSize
+	}
+
+	if c.SessionConfig == nil {
+		c.SessionConfig = &SessionConfig{}
+	}
+	if c.SessionConfig.RingConfig == nil {
+		c.SessionConfig.RingConfig = &RingConfig{}
 	}
 
 	if c.SessionConfig.RingConfig.RingSize <= 0 {
 		c.SessionConfig.RingConfig.RingSize = 7
 	}
 
+	if c.SessionConfig.RingConfig.MaxRingSize <= 0 {
+		c.SessionConfig.RingConfig.MaxRingSize = 1024
+	}
+	if c.SessionConfig.RingConfig.MaxRingSize < c.SessionConfig.RingConfig.RingSize {
+		c.SessionConfig.RingConfig.MaxRingSize = c.SessionConfig.RingConfig.RingSize
+	}
+
 	if c.SessionConfig.WriteLoopSleepDuration <= 0 {
 		c.SessionConfig.WriteLoopSleepDuration = 100 * time.Microsecond
+	}
+
+	if c.SessionConfig.WriteStallLimit <= 0 {
+		c.SessionConfig.WriteStallLimit = 30 * time.Second
 	}
 
 	return nil
@@ -88,6 +133,7 @@ func (c *Config) Validate() error {
 func (c *SessionConfig) Clone() *SessionConfig {
 	return &SessionConfig{
 		WriteLoopSleepDuration: c.WriteLoopSleepDuration,
+		WriteStallLimit:        c.WriteStallLimit,
 		RingConfig:             c.RingConfig.Clone(),
 	}
 }
@@ -95,7 +141,8 @@ func (c *SessionConfig) Clone() *SessionConfig {
 // Clone creates a deep copy of the RingConfig
 func (c *RingConfig) Clone() *RingConfig {
 	return &RingConfig{
-		RingSize: c.RingSize,
+		RingSize:    c.RingSize,
+		MaxRingSize: c.MaxRingSize,
 	}
 }
 
@@ -106,10 +153,10 @@ func (c *Config) Clone() *Config {
 	return &clone
 }
 
-// nextPowerOfTwo get the next power of two.
+// nextPowerOfTwo returns the smallest power of two that is >= n.
 func nextPowerOfTwo(n int) int {
-	if n <= 0 {
+	if n <= 1 {
 		return 1
 	}
-	return 1 << uint(bits.Len(uint(n)))
+	return 1 << uint(bits.Len(uint(n-1)))
 }

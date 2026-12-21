@@ -1,267 +1,134 @@
-# 🔥 BlazeWave Pulse
+# BlazeWave Pulse
 
-[![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go&logoColor=white)](https://golang.org)
+[![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat&logo=go&logoColor=white)](https://golang.org)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE.txt)
-[![Test Coverage](https://img.shields.io/badge/Coverage-85.2%25-brightgreen.svg)](https://github.com/heyehang/blazewave-pulse)
-[![BlazeWave](https://img.shields.io/badge/Built%20on-BlazeWave%20v1.2.0-orange.svg)](https://github.com/heyehang/blazewave)
+[![Built on BlazeWave](https://img.shields.io/badge/Built%20on-BlazeWave-orange.svg)](https://github.com/heyehang/blazewave)
 
-> **超高性能、事件驱动的 WebSocket 服务器框架** 🚀
+[English](README.md) | 中文
 
-[English](README.md) | [中文](README_zh.md)
+BlazeWave Pulse 是 Go 的 WebSocket 服务端框架，把一份编码好的帧广播给大量会话。
 
-## 📖 简介
+## 安装
 
-BlazeWave Pulse 是基于 [BlazeWave](https://github.com/heyehang/blazewave) 构建的生产就绪 WebSocket 服务器框架。它提供企业级实时通信能力，具有二进制协议优化、智能会话管理和全面的广播功能。
-
-### BlazeWave vs BlazeWave Pulse
-
-**BlazeWave** 是一个高性能、事件驱动的 WebSocket 库，设计为网络基础设施层。它提供核心网络原语、零拷贝 I/O 操作和底层 WebSocket 协议处理。BlazeWave 专注于原始性能和最小开销，为开发者提供 WebSocket 通信的基础构建块。
-
-**BlazeWave Pulse** 是基于 BlazeWave 构建的企业级应用框架。它提供更高级的抽象，包括会话管理、广播系统、事件处理和生产就绪功能。BlazeWave 处理网络传输层，而 BlazeWave Pulse 处理应用逻辑层。
-
-BlazeWave Pulse 不是为了取代 BlazeWave，而是为开发者提供一个即用型解决方案来构建实时应用。它利用 BlazeWave 的性能优势，同时添加生产部署所需的企业功能。开发者可以使用 BlazeWave Pulse 快速构建聊天系统、实时协作工具、直播应用和其他基于 WebSocket 的服务，而无需处理底层网络复杂性。
-
-## ✨ 特性
-
-- **🚀 超高性能**: 基于 BlazeWave 零拷贝架构，通过最小化内存分配、减少 GC 压力和优化 I/O 操作实现卓越性能
-- **⚡ 智能内存管理**: 缓存行对齐的无锁环形缓冲区，动态池选择实现跨 CPU 核心的负载均衡
-- **🎯 事件驱动架构**: 直观且灵活的事件系统，支持中间件，简化实时应用开发流程
-- **🛡️ 生产就绪**: 哈希分布式桶会话管理（FNV-1a 算法），内置心跳机制，确保连接健康
-- **🔧 开发者友好**: 简洁且类型安全的 API，二进制协议优化，丰富的示例和演示
-- **🌐 实时广播**: 多种广播策略（全部、标签、特定会话），支持会话元数据和标签系统
-- **📊 连接管理**: 统一处理 WebSocket 连接生命周期，协议符合性保证，优雅的错误处理
-
-### 🏗️ 架构组件
-
-**🏗️ BlazeWave Pulse 架构设计**
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        BlazeWave Pulse 核心架构                             │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────────────┐    ┌─────────────────┐    ┌──────────────────┐         │
-│  │  应用层         │    │  会话层         │    │  协议层          │         │
-│  │ • 事件系统      │◄──►│ • 桶管理        │◄──►│ • 二进制协议     │         │
-│  │ • 广播系统      │    │ • 环形缓冲区    │    │ • 消息池         │         │
-│  │ • 中间件        │    │ • 哈希分布      │    │ • 零拷贝 I/O     │         │
-│  └─────────────────┘    └─────────────────┘    └──────────────────┘         │
-│           │                       │                       │                 │
-│           ▼                       ▼                       ▼                 │
-│  ┌─────────────────┐    ┌─────────────────┐    ┌──────────────────┐         │
-│  │  基础设施       │    │  优化层         │    │  网络层          │         │
-│  │ • 动态池        │    │ • 轮询选择      │    │ • BlazeWave 核心 │         │
-│  │ • 负载均衡      │    │ • 缓存行对齐    │    │ • WebSocket      │         │
-│  │ • 零竞争        │    │ • 无锁设计      │    │ • HTTP 升级      │         │
-│  └─────────────────┘    └─────────────────┘    └──────────────────┘         │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
+```sh
+go get github.com/heyehang/blazewave-pulse/v2
 ```
 
-## 📦 安装
+## 特点
 
-```bash
-go get github.com/heyehang/blazewave-pulse
-```
+- 广播只编码一次：所有目标会话共享一份引用计数帧
+- 不给每条连接开写 goroutine：共享写 worker 每次最多合并 16 帧 / 64 KiB，一次 `WriteFrames` 写出
+- 慢客户端转到单独的 worker 池，[写停滞](docs/zh/reference/errors-and-stats.md)超时后关闭
+- [发送](docs/zh/how-to/broadcast.md)给所有人、除自己外的所有人、一组会话 key 或会话 tag
+- 会话增删 O(1)；全量快照在广播时按需重建，tag 走反向索引
+- 会话在读循环启动前登记，第一条消息一定能找到会话
+- [16 字节二进制协议](docs/zh/reference/protocol.md)，解析时做越界校验
+- 每连接默认约 15 KiB，[按规模调优](docs/zh/how-to/tune-for-scale.md)后约 11 KiB
+- [统计](docs/zh/reference/errors-and-stats.md)：会话数、队列扩容与写满、写错误、写停滞
+- Ubuntu 24.04 [部署指南](docs/zh/how-to/deploy-linux.md)
+- 除 BlazeWave 外没有第三方运行时依赖
 
-## 🚀 快速开始
+架构、时序和每连接内存见 [架构与时序](docs/zh/understanding/architecture.md) 和 [数据结构](docs/zh/understanding/data-structures.md)。
 
-### 基础服务器设置
+## 路线图
+
+- [ ] 在 Linux 物理机上用 TCP 压测，并和其他框架同机对比（[计划](bench/zh/results/2026-12-20-linux-plan.md)）
+- [ ] 出站 body 也受 `MaxBodySize` 限制
+- [ ] 降低低速率下每条消息的 CPU（[详情](docs/zh/understanding/performance.md)）
+
+## 示例
+
+示例在 `examples` 目录里运行，都用 16 字节二进制协议，body 是 JSON。
+
+| [聊天](examples/chat/) | [共享吉祥物](examples/shared-mascot/) |
+| --- | --- |
+| ![聊天示例](examples/chat/static/chat_example.gif) | ![共享吉祥物示例](examples/shared-mascot/static/mascot.gif) |
+| `cd examples && go run ./chat`，打开 <http://localhost:8880> | `cd examples && go run ./shared-mascot`，打开 <http://localhost:8881> |
+| 群聊，自动分配用户名，加入、离开有系统通知，断线自动重连 | 多人用鼠标跟随或拖动控制同一个 Go 吉祥物，位置实时同步 |
+
+### 服务端
 
 ```go
-package main
+pulse := blazewavepulse.New()
 
-import (
-    "context"
-    "log"
-    "net/http"
-    "github.com/heyehang/blazewave-pulse"
-)
+pulse.OnConnect(func(ctx context.Context, s *blazewavepulse.Session) error {
+	log.Printf("connected: %s", s.Key())
+	return nil
+})
 
-func main() {
-    // 使用默认配置创建 BlazeWave Pulse 服务器
-    pulse := blazewavepulse.New()
-    
-    // 注册事件处理器
-    pulse.OnConnect(func(ctx context.Context, session *blazewavepulse.Session) error {
-        log.Printf("新会话连接: %s", session.Key())
-        return nil
-    })
-    
-    pulse.OnBinaryMessage(func(ctx context.Context, session *blazewavepulse.Session, proto *blazewavepulse.Proto) error {
-        log.Printf("收到消息: op=%d, seq=%d, body=%s", 
-            proto.Operation, proto.Sequence, string(proto.Body))
-        
-        // 回显给所有会话
-        return pulse.Broadcast(ctx, proto)
-    })
-    
-    pulse.OnClose(func(ctx context.Context, session *blazewavepulse.Session, code blazewave.StatusCode, reason string) error {
-        log.Printf("会话断开: %s", session.Key())
-        return nil
-    })
-    
-    // 设置 HTTP 处理器
-    http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-        if err := pulse.HandleRequest(w, r); err != nil {
-            log.Printf("WebSocket 升级失败: %v", err)
-        }
-    })
-    
-    log.Println("BlazeWave Pulse 服务器启动在 :8080")
-    log.Fatal(http.ListenAndServe(":8080", nil))
-}
+pulse.OnBinaryMessage(func(ctx context.Context, s *blazewavepulse.Session, p *blazewavepulse.Proto) error {
+	// p.Body 会被下一条消息覆盖；Broadcast 会先拷贝一份。
+	return pulse.Broadcast(ctx, p)
+})
+
+http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+	// HandleRequest 握手完成即返回，会话继续存活。
+	if err := pulse.HandleRequest(w, r); err != nil {
+		log.Printf("upgrade: %v", err)
+	}
+})
+log.Fatal(http.ListenAndServe(":8080", nil))
 ```
 
-### 高级配置
+### 客户端（浏览器）
 
-```go
-package main
+```js
+const ws = new WebSocket("ws://localhost:8080/ws");
+ws.binaryType = "arraybuffer";
 
-import (
-    "time"
-    "github.com/heyehang/blazewave-pulse"
-)
-
-func main() {
-    // 自定义配置
-    config := &blazewavepulse.Config{
-        BucketCount:       64,                    // 64 个桶，更好的分布
-        HeartbeatInterval: 30 * time.Second,      // 30秒心跳间隔
-        HeartbeatTimeout:  10 * time.Second,      // 10秒心跳超时
-        SessionConfig: &blazewavepulse.SessionConfig{
-            WriteLoopSleepDuration: 50 * time.Microsecond, // 优化的睡眠时间
-            RingConfig: &blazewavepulse.RingConfig{
-                RingSize: 15, // 更大的环形缓冲区，适用于高吞吐量场景
-            },
-        },
-    }
-    
-    // 使用自定义配置创建服务器
-    pulse := blazewavepulse.NewBlazeWavePulse(config)
-    
-    // ... 其余设置
-}
-```
-
-### 广播示例
-
-```go
-// 广播给所有会话
-proto := &blazewavepulse.Proto{
-    Version:   1,
-    Operation: 1, // MESSAGE
-    Sequence:  1,
-    Body:      []byte(`{"message": "你好，世界！"}`),
-}
-pulse.Broadcast(ctx, proto)
-
-// 广播给特定会话
-sessionKeys := []string{"session1", "session2", "session3"}
-pulse.BroadcastToSessionKeys(ctx, proto, sessionKeys)
-
-// 广播给具有特定标签的会话
-pulse.BroadcastToSessionTags(ctx, proto, "premium", "vip")
-
-// 广播给除指定会话外的所有会话
-pulse.BroadcastOthers(ctx, proto, "excludeSessionKey")
-
-// 发送给特定会话
-pulse.SendToSessionKey(ctx, "targetSessionKey", proto)
-```
-
-## 📊 性能基准测试
-
-详细的性能基准测试报告、性能指标和火焰图分析，请参考：
-
-**[📊 完整性能基准测试报告](./scripts/benchmark/README_zh.md)**
-
-
-## 🔧 API 参考
-
-### 核心类型
-
-```go
-// BlazeWavePulse - 主服务器实例
-type BlazeWavePulse struct { ... }
-
-// Session - 表示客户端会话
-type Session struct { ... }
-
-// Proto - 二进制协议消息
-type Proto struct {
-    Version   int32  `json:"ver"`
-    Operation int32  `json:"op"`
-    Sequence  int32  `json:"seq"`
-    Body      []byte `json:"body"`
+function encode(op, seq, text) {
+  const body = new TextEncoder().encode(text);
+  const buf = new ArrayBuffer(16 + body.length);
+  const v = new DataView(buf);
+  v.setUint32(0, 16 + body.length); // packLen
+  v.setUint16(4, 16);               // headerLen
+  v.setUint16(6, 1);                // ver
+  v.setUint32(8, op);               // op
+  v.setUint32(12, seq);             // seq
+  new Uint8Array(buf, 16).set(body);
+  return buf;
 }
 
-// Config - 服务器配置
-type Config struct {
-    BucketCount       int
-    HeartbeatInterval time.Duration
-    HeartbeatTimeout  time.Duration
-    SessionConfig     *SessionConfig
-}
+ws.onmessage = (e) => console.log("recv:", new TextDecoder().decode(new Uint8Array(e.data, 16)));
+ws.onopen = () => ws.send(encode(1, 1, "hello"));
 ```
 
-### 关键方法
+完整步骤见 [快速上手](docs/zh/start/quickstart.md)。
 
-```go
-// 服务器生命周期
-func New() *BlazeWavePulse
-func NewBlazeWavePulse(config *Config, options ...BlazeWavePulseOption) *BlazeWavePulse
+## 对比
 
-// 请求处理
-func (bwp *BlazeWavePulse) HandleRequest(w http.ResponseWriter, r *http.Request) error
-func (bwp *BlazeWavePulse) HandleRequestWithProperties(w http.ResponseWriter, r *http.Request, tags map[string]struct{}, metaData map[string]any) error
+### BlazeWave
 
-// 广播
-func (bwp *BlazeWavePulse) Broadcast(ctx context.Context, proto *Proto) error
-func (bwp *BlazeWavePulse) BroadcastOthers(ctx context.Context, proto *Proto, excludeSessionKey string) error
-func (bwp *BlazeWavePulse) BroadcastToSessionKeys(ctx context.Context, proto *Proto, sessionKeys []string, tags ...string) error
-func (bwp *BlazeWavePulse) BroadcastToSessionTags(ctx context.Context, proto *Proto, tags ...string) error
+需要文本消息、自定义线上格式、Go 客户端，或不需要会话的逐连接逻辑时，直接用 [BlazeWave](https://github.com/heyehang/blazewave)。Pulse 在它之上增加了会话表、二进制协议和共享帧广播引擎。
 
-// 会话管理
-func (bwp *BlazeWavePulse) GetSession(key string) (*Session, bool)
-func (bwp *BlazeWavePulse) CloseSession(key string)
-func (bwp *BlazeWavePulse) GetSessionCount() int
-func (bwp *BlazeWavePulse) GetAllSessions() map[string]*Session
+### 每个客户端一个写 goroutine 的 hub 模式
 
-// 事件处理器
-func (bwp *BlazeWavePulse) OnConnect(handlers ...func(ctx context.Context, session *Session) error)
-func (bwp *BlazeWavePulse) OnBinaryMessage(handlers ...func(ctx context.Context, session *Session, proto *Proto) error)
-func (bwp *BlazeWavePulse) OnClose(handlers ...func(ctx context.Context, session *Session, code blazewave.StatusCode, reason string) error)
-```
+常见的 hub 模式（如 [gorilla/websocket 聊天示例](https://github.com/gorilla/websocket/tree/main/examples/chat)）给每个客户端一个发送通道和一个写 goroutine，每个写 goroutine 为自己的连接单独组帧。Pulse 一次广播只编码一次，所有会话共享这份帧，由固定数量的 worker 写出。两者还没有同机对比过。
 
-## 📚 可用 Demo
+## 性能概览
 
-查看我们的交互式示例：
+Apple M1 Max，服务端 4 核，Unix socket，64 B 全量广播：
 
-- **[聊天 Demo](./examples/chat/)**: 带用户管理的实时聊天应用
-- ![Chat Demo](/examples/chat/static/chat_example.gif)
-- **[共享吉祥物](./examples/shared-mascot/)**: 协作吉祥物移动演示
-- ![Mascot Demo Animation](/examples/shared-mascot/static/mascot.gif)
-- **[更多示例](./examples/README.md)**: 完整示例列表
+| 指标 | 数值 |
+| --- | --- |
+| 吞吐拐点 | 1024–4096 连接约 61 万次投递/s；10 万连接 50–60 万次/s；20 万连接约 40 万次/s |
+| 到达 p99 | 1024 连接 × 400/s：3.0 ms |
+| 每连接内存 | 14.9 KiB（默认），11.3 KiB（低内存配置） |
+| 长稳 | 1 万连接 30 分钟、20 万连接 10 分钟，零丢失、无泄漏 |
 
+还没有在 Linux 物理机上用 TCP 测过。详见 [压测](bench/zh/README.md) 和 [性能特性](docs/zh/understanding/performance.md)。
 
-## 🙏 致谢
+## 文档
 
-- 基于 [BlazeWave](https://github.com/heyehang/blazewave) 构建 - 高性能 WebSocket 库
-- 受现代实时通信模式启发
-- 为生产级应用设计
+| | |
+| --- | --- |
+| [快速上手](docs/zh/start/quickstart.md) | 第一次用 Pulse |
+| [操作指南](docs/zh/README.md) | 广播与定向发送、按连接规模调内存、在 Ubuntu 24.04 上部署、运行压测 |
+| [参考](docs/zh/reference/api.md) | API、配置、线上协议、错误与统计、压测环境变量 |
+| [原理](docs/zh/understanding/architecture.md) | 架构与时序、数据结构、性能特性、设计取舍 |
+| [压测](bench/zh/README.md) | 方法、判定规则、历次结果 |
+| [版本变化](CHANGES_zh.md) | 改动、修复、已知问题 |
 
-## ⭐ Star 历史
+## 许可证
 
-[![Star History Chart](https://api.star-history.com/svg?repos=heyehang/blazewave-pulse&type=Date)](https://star-history.com/#heyehang/blazewave-pulse&Date)
-
----
-
-<div align="center">
-
-**BlazeWave Pulse** - 性能与实时相遇 ⚡
-
-[![GitHub stars](https://img.shields.io/github/stars/heyehang/blazewave-pulse?style=social)](https://github.com/heyehang/blazewave-pulse)
-[![GitHub forks](https://img.shields.io/github/forks/heyehang/blazewave-pulse?style=social)](https://github.com/heyehang/blazewave-pulse)
-
-</div>
+[Apache 2.0](LICENSE.txt)

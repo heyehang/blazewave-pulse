@@ -3,12 +3,13 @@ package blazewavepulse
 import (
 	"context"
 	"errors"
-	"math"
 	"net/http"
+	"runtime"
+	"sync"
 	"sync/atomic"
 
-	"github.com/heyehang/blazewave"
-	"github.com/heyehang/blazewave/core/pool"
+	"github.com/heyehang/blazewave/v2"
+	"github.com/heyehang/blazewave/v2/core/pool"
 )
 
 // BlazeWavePulse represents the main pulse server
@@ -18,9 +19,15 @@ type BlazeWavePulse struct {
 	pool    *pool.RingPool
 	config  *Config
 
+	// ownsPool is set when New created pool, so Stop closes it.
+	ownsPool bool
+
 	loopIndex atomic.Int32
 
-	onConnectHandlers []func(ctx context.Context, session *Session) error
+	handlerMu sync.Mutex
+	handlers  atomic.Pointer[pulseHandlers]
+	stats     *runtimeStats
+	engine    *outboundEngine
 }
 
 // New creates a new BlazeWavePulse instance with default configuration
@@ -59,8 +66,20 @@ func NewBlazeWavePulse(config *Config, options ...BlazeWavePulseOption) *BlazeWa
 	}
 
 	if bwp.pool == nil {
-		bwp.pool = pool.NewRingPool()
+		bwp.pool = pool.NewRingPool(pool.WithBufferSize(bwp.config.ReadBufferSize, 0))
+		bwp.ownsPool = true
 	}
+
+	if bwp.stats == nil {
+		bwp.stats = &runtimeStats{}
+	}
+
+	if bwp.engine == nil {
+		bwp.engine = newOutboundEngine()
+	}
+	bwp.engine.start()
+
+	bwp.bindServerEvents()
 
 	return bwp
 }
@@ -96,59 +115,117 @@ func (bwp *BlazeWavePulse) HandleRequest(w http.ResponseWriter, r *http.Request)
 
 // HandleRequestWithProperties handles incoming HTTP requests with properties
 func (bwp *BlazeWavePulse) HandleRequestWithProperties(w http.ResponseWriter, r *http.Request, tags map[string]struct{}, metaData map[string]any) error {
-	loopIdx := int(bwp.loopIndex.Load())
+	loopIdx := bwp.nextLoopIndex()
 	pools := &blazewave.DynamicPools{
-		ReaderPool:     bwp.pool.Reader(loopIdx),
-		WriterPool:     bwp.pool.Writer(loopIdx),
-		HeartbeatTimer: bwp.pool.Timer(loopIdx),
+		ReaderPool: bwp.pool.Reader(loopIdx),
+		WriterPool: bwp.pool.Writer(loopIdx),
+	}
+	if bwp.config.HeartbeatInterval > 0 {
+		// Assign only here: a nil *timer.Timer would make a non-nil interface.
+		pools.HeartbeatTimer = bwp.pool.Timer(loopIdx)
 	}
 
-	bwp.nextLoopIndex()
+	// Bind the session before the read loop starts so the first frames and an
+	// immediate disconnect both find it.
+	var session *Session
+	req := r
+	if bwp.config.DiscardRequest {
+		req = nil
+	}
+	pools.Init = func(conn *blazewave.Conn) {
+		session = newSessionWithConfig(&blazewaveConnAdapter{conn}, req, tags, metaData, bwp.config.SessionConfig, bwp.stats, bwp.engine)
+		conn.Metadata.Set(sessionKey, session.key)
+		bwp.manager.Put(session.key, session)
+	}
 
-	conn, err := bwp.server.AcceptWithPools(w, r, pools)
-	if err != nil {
+	if _, err := bwp.server.AcceptWithPools(w, r, pools); err != nil {
 		return err
 	}
 
-	session := newSessionWithConfig(&blazewaveConnAdapter{conn}, r, tags, metaData, bwp.config.SessionConfig)
-
-	conn.Metadata.Set(sessionKey, session.key)
-
-	bwp.manager.Put(session.key, session)
-
 	// Trigger OnConnect handlers after the session is bound to the connection
-	ctx := r.Context()
-	for _, handler := range bwp.onConnectHandlers {
-		if err := handler(ctx, session); err != nil {
-			// If OnConnect handler returns an error, clean up resources
-			bwp.manager.Delete(session.key)
-			session.Close()
-			return err
-		}
+	if err := bwp.dispatchConnect(r.Context(), session); err != nil {
+		// If OnConnect handler returns an error, clean up resources
+		bwp.manager.Delete(session.key)
+		session.Close()
+		return err
 	}
 
 	return nil
 }
 
-// nextLoopIndex advances the loop index
-func (bwp *BlazeWavePulse) nextLoopIndex() {
-	if int(bwp.loopIndex.Load()) >= math.MaxInt {
-		bwp.loopIndex.Store(0)
-	}
-	bwp.loopIndex.Add(1)
+// nextLoopIndex advances the loop index and returns the shard to use.
+func (bwp *BlazeWavePulse) nextLoopIndex() int {
+	return int(bwp.loopIndex.Add(1) - 1)
 }
 
-// Broadcast sends a proto to all sessions
+// Broadcast copies the body once and queues that slice on every session.
 func (bwp *BlazeWavePulse) Broadcast(ctx context.Context, proto *Proto) error {
-	var (
-		errs       []error
-		sessionMap = bwp.manager.GetAllSessions()
-	)
-	for _, session := range sessionMap {
-		if err := session.SendBinary(ctx, proto.Version, proto.Operation, proto.Sequence, proto.Body); err != nil {
-			errs = append(errs, err)
-			continue
+	return bwp.broadcastMatch(ctx, proto, func(*Session) bool { return true })
+}
+
+const serialBroadcastLimit = 64
+
+func (bwp *BlazeWavePulse) broadcastMatch(ctx context.Context, proto *Proto, match func(*Session) bool) error {
+	if proto == nil {
+		return ErrMessageNil
+	}
+	frame := encodeBroadcastFrame(proto.Version, proto.Operation, proto.Sequence, proto.Body)
+	sessions := bwp.manager.sessions()
+	err := bwp.enqueueSessions(sessions, frame, match)
+	releaseRef(frame.buf)
+	return err
+}
+
+func (bwp *BlazeWavePulse) enqueueSessions(sessions []*Session, frame outFrame, match func(*Session) bool) error {
+	enqueue := func(session *Session, errs *[]error) {
+		if match != nil && !match(session) {
+			return
 		}
+		if err := session.enqueueSharedFrame(frame); err != nil {
+			*errs = append(*errs, err)
+		}
+	}
+
+	var errs []error
+	if len(sessions) <= serialBroadcastLimit {
+		for _, session := range sessions {
+			enqueue(session, &errs)
+		}
+		return errors.Join(errs...)
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(sessions) {
+		workers = len(sessions)
+	}
+	chunkErrs := make([][]error, workers)
+	var wg sync.WaitGroup
+	chunk := (len(sessions) + workers - 1) / workers
+	for i := 0; i < workers; i++ {
+		start := i * chunk
+		if start >= len(sessions) {
+			break
+		}
+		end := start + chunk
+		if end > len(sessions) {
+			end = len(sessions)
+		}
+		wg.Add(1)
+		go func(i int, part []*Session) {
+			defer wg.Done()
+			local := chunkErrs[i][:0]
+			for _, session := range part {
+				enqueue(session, &local)
+			}
+			chunkErrs[i] = local
+		}(i, sessions[start:end])
+	}
+	wg.Wait()
+	for _, local := range chunkErrs {
+		errs = append(errs, local...)
 	}
 	return errors.Join(errs...)
 }
@@ -159,23 +236,16 @@ func (bwp *BlazeWavePulse) BroadcastOthers(ctx context.Context, proto *Proto, ex
 		return nil
 	}
 
-	sessionMap := bwp.manager.GetAllSessions()
-	var errs []error
-	for _, session := range sessionMap {
-		if session.key == excludeSessionKey {
-			continue
-		}
-
-		if err := session.SendBinary(ctx, proto.Version, proto.Operation, proto.Sequence, proto.Body); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-	}
-	return errors.Join(errs...)
+	return bwp.broadcastMatch(ctx, proto, func(session *Session) bool {
+		return session.key != excludeSessionKey
+	})
 }
 
 // SendToSessionKey sends a proto to the session with the given key
 func (bwp *BlazeWavePulse) SendToSessionKey(ctx context.Context, sessionKey string, proto *Proto) error {
+	if proto == nil {
+		return ErrMessageNil
+	}
 	session, exists := bwp.manager.Get(sessionKey)
 	if !exists {
 		return nil
@@ -185,33 +255,33 @@ func (bwp *BlazeWavePulse) SendToSessionKey(ctx context.Context, sessionKey stri
 
 // BroadcastToSessionKeys sends a proto to the sessions with the given keys
 func (bwp *BlazeWavePulse) BroadcastToSessionKeys(ctx context.Context, proto *Proto, sessionKeys []string, tags ...string) error {
-
-	var (
-		errs []error
-	)
+	if proto == nil {
+		return ErrMessageNil
+	}
+	frame := encodeBroadcastFrame(proto.Version, proto.Operation, proto.Sequence, proto.Body)
+	var errs []error
 	for _, sessionKey := range sessionKeys {
 		session, exists := bwp.manager.Get(sessionKey)
 		if !exists {
 			continue
 		}
-
-		if len(tags) <= 0 {
-			if err := session.SendBinary(ctx, proto.Version, proto.Operation, proto.Sequence, proto.Body); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-		} else {
+		if len(tags) > 0 {
+			matched := false
 			for _, tag := range tags {
 				if _, exists := session.Tags()[tag]; exists {
-					if err := session.SendBinary(ctx, proto.Version, proto.Operation, proto.Sequence, proto.Body); err != nil {
-						errs = append(errs, err)
-						continue
-					}
+					matched = true
+					break
 				}
 			}
+			if !matched {
+				continue
+			}
 		}
-
+		if err := session.enqueueSharedFrame(frame); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	releaseRef(frame.buf)
 	return errors.Join(errs...)
 }
 
@@ -220,21 +290,14 @@ func (bwp *BlazeWavePulse) BroadcastToSessionTags(ctx context.Context, proto *Pr
 	if len(tags) <= 0 {
 		return nil
 	}
-	var (
-		errs       []error
-		sessionMap = bwp.manager.GetAllSessions()
-	)
-	for _, session := range sessionMap {
-		for _, tag := range tags {
-			if _, exists := session.Tags()[tag]; exists {
-				if err := session.SendBinary(ctx, proto.Version, proto.Operation, proto.Sequence, proto.Body); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-			}
-		}
+	if proto == nil {
+		return ErrMessageNil
 	}
-	return errors.Join(errs...)
+	frame := encodeBroadcastFrame(proto.Version, proto.Operation, proto.Sequence, proto.Body)
+	sessions := bwp.manager.taggedSessions(tags)
+	err := bwp.enqueueSessions(sessions, frame, nil)
+	releaseRef(frame.buf)
+	return err
 }
 
 // GetSession retrieves a user session
@@ -290,12 +353,62 @@ func (bwp *BlazeWavePulse) GetAllSessions() map[string]*Session {
 	return bwp.manager.GetAllSessions()
 }
 
-// ClearAllSessions removes all sessions
+// ClearAllSessions closes and removes all sessions.
 func (bwp *BlazeWavePulse) ClearAllSessions() {
+	sessions := bwp.manager.GetAllSessions()
 	bwp.manager.Clear()
+	for _, session := range sessions {
+		session.Close()
+	}
 }
 
 // GetConfig returns the current configuration
 func (bwp *BlazeWavePulse) GetConfig() *Config {
 	return bwp.config.Clone()
+}
+
+// Stats counts sessions and failure signals on the outbound path.
+type Stats struct {
+	Sessions     int
+	RingFull     uint64
+	WriteErrors  uint64
+	RingGrow     uint64
+	WriteStalled uint64
+}
+
+type runtimeStats struct {
+	ringFull     atomic.Uint64
+	writeErrors  atomic.Uint64
+	ringGrow     atomic.Uint64
+	writeStalled atomic.Uint64
+}
+
+// Stats returns a snapshot of session and outbound error counters.
+func (bwp *BlazeWavePulse) Stats() Stats {
+	stats := Stats{Sessions: bwp.GetSessionCount()}
+	if bwp.stats != nil {
+		stats.RingFull = bwp.stats.ringFull.Load()
+		stats.WriteErrors = bwp.stats.writeErrors.Load()
+		stats.RingGrow = bwp.stats.ringGrow.Load()
+		stats.WriteStalled = bwp.stats.writeStalled.Load()
+	}
+	return stats
+}
+
+// Stop closes every session and waits for write loops to return.
+func (bwp *BlazeWavePulse) Stop() {
+	sessions := bwp.manager.GetAllSessions()
+	for _, session := range sessions {
+		bwp.manager.Delete(session.key)
+		session.Close()
+	}
+	for _, session := range sessions {
+		session.waitExit()
+	}
+	if bwp.engine != nil {
+		bwp.engine.stop()
+	}
+	if bwp.ownsPool && bwp.pool != nil {
+		bwp.pool.Close()
+	}
 }

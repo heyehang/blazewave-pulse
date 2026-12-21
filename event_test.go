@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/heyehang/blazewave"
+	"github.com/heyehang/blazewave/v2"
 )
 
 func TestMessagePool(t *testing.T) {

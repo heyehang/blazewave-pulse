@@ -38,6 +38,23 @@ func NewMockConn() *MockConn {
 	}
 }
 
+func (m *MockConn) WriteFrame(ctx context.Context, frame []byte) error {
+	payload, ok := serverFramePayload(frame)
+	if !ok {
+		return ErrProtoPackLen
+	}
+	return m.WriteMessage(ctx, MessageBinary, nil, payload)
+}
+
+func (m *MockConn) WriteFrames(ctx context.Context, frames [][]byte) error {
+	for _, frame := range frames {
+		if err := m.WriteFrame(ctx, frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *MockConn) WriteMessage(ctx context.Context, messageType int, header []byte, body []byte) error {
 	m.writeMutex.Lock()
 	defer m.writeMutex.Unlock()
@@ -142,84 +159,8 @@ func (m *MockConn) SetReadError(err error) {
 	m.readError = err
 }
 
-// MockRingBuffer implements RingBufferInterface for testing
-type MockRingBuffer struct {
-	messages []*Proto
-	writePos int
-	readPos  int
-	capacity int
-	mutex    sync.Mutex
-}
-
-func NewMockRingBuffer(capacity int) *MockRingBuffer {
-	return &MockRingBuffer{
-		messages: make([]*Proto, capacity),
-		capacity: capacity,
-	}
-}
-
-func (m *MockRingBuffer) Set() (*Proto, error) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	// Check if buffer is full
-	if (m.writePos+1)%m.capacity == m.readPos {
-		return nil, ErrRingFull
-	}
-
-	if m.messages[m.writePos] == nil {
-		m.messages[m.writePos] = &Proto{}
-	}
-
-	return m.messages[m.writePos], nil
-}
-
-func (m *MockRingBuffer) SetAdv() {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.writePos = (m.writePos + 1) % m.capacity
-}
-
-func (m *MockRingBuffer) Get() (*Proto, error) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	if m.readPos == m.writePos {
-		return nil, ErrRingEmpty
-	}
-
-	return m.messages[m.readPos], nil
-}
-
-func (m *MockRingBuffer) GetAdv() {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.readPos = (m.readPos + 1) % m.capacity
-}
-
-func (m *MockRingBuffer) Size() int {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	if m.writePos >= m.readPos {
-		return m.writePos - m.readPos
-	}
-	return m.capacity - m.readPos + m.writePos
-}
-
-func (m *MockRingBuffer) Capacity() int {
-	return m.capacity
-}
-
-func (m *MockRingBuffer) Reset() {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.readPos = 0
-	m.writePos = 0
-}
-
 // Test helper functions
-func createTestSessionWithMocks(key string, tags map[string]struct{}, conn ConnInterface, ring RingBufferInterface) *Session {
+func createTestSessionWithMocks(key string, tags map[string]struct{}, conn ConnInterface, ring *Ring) *Session {
 	if tags == nil {
 		tags = make(map[string]struct{})
 	}
@@ -227,8 +168,7 @@ func createTestSessionWithMocks(key string, tags map[string]struct{}, conn ConnI
 	req, _ := http.NewRequest("GET", "/test", nil)
 	config := DefaultConfig()
 
-	session := newSessionWithConfigAndInterfaces(conn, req, tags, make(map[string]any), config.SessionConfig, ring)
-	// Override the generated key with the provided one for testing
+	session := newSessionWithConfigAndInterfaces(conn, req, tags, make(map[string]any), config.SessionConfig, ring, nil, nil)
 	session.key = key
 	return session
 }
@@ -238,7 +178,7 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 
 	t.Run("SendBinaryMessage", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()
@@ -250,12 +190,6 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 			t.Errorf("SendBinary failed: %v", err)
 		}
 
-		// Check if proto was added to ring buffer
-		if mockRing.Size() != 1 {
-			t.Errorf("Expected 1 proto in ring buffer, got %d", mockRing.Size())
-		}
-
-		// Give write loop time to process
 		time.Sleep(100 * time.Millisecond)
 
 		// Check if proto was written to connection
@@ -280,7 +214,7 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 
 	t.Run("SendMultipleBinaryMessages", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()
@@ -327,14 +261,17 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 
 	t.Run("RingBufferFullBinary", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(3) // Small buffer (capacity 3 means can store 2 messages)
+		mockRing := NewRing(2)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()
 
 		ctx := context.Background()
 
-		// Fill the ring buffer (capacity-1 messages can be stored)
+		// Hold the write so the worker can drain at most one batch, then blocks.
+		mockConn.writeMutex.Lock()
+		defer mockConn.writeMutex.Unlock()
+
 		err1 := session.SendBinary(ctx, 1, 100, 1, []byte{0x01, 0x02})
 		if err1 != nil {
 			t.Errorf("First SendBinary should succeed: %v", err1)
@@ -345,20 +282,18 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 			t.Errorf("Second SendBinary should succeed: %v", err2)
 		}
 
-		// This should fail due to full buffer
-		err3 := session.SendBinary(ctx, 1, 100, 3, []byte{0x05, 0x06})
-		if err3 == nil {
-			t.Error("Third SendBinary should fail due to full buffer")
+		var err error
+		for seq := int32(3); seq <= 5 && err == nil; seq++ {
+			err = session.SendBinary(ctx, 1, 100, seq, []byte{0x05, 0x06})
 		}
-
-		if !errors.Is(err3, ErrRingFull) {
-			t.Errorf("Expected ErrRingFull, got %v", err3)
+		if !errors.Is(err, ErrRingFull) {
+			t.Errorf("Expected ErrRingFull once the ring and one in-flight batch are full, got %v", err)
 		}
 	})
 
 	t.Run("ConnectionWriteError", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		// Set write error
 		writeError := errors.New("connection write failed")
@@ -378,7 +313,6 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 		// Give write loop time to process and encounter the error
 		time.Sleep(100 * time.Millisecond)
 
-		// Check that proto was consumed from ring buffer despite write error
 		if mockRing.Size() != 0 {
 			t.Errorf("Expected ring buffer to be empty after write error, got size %d", mockRing.Size())
 		}
@@ -392,7 +326,7 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 
 	t.Run("SessionClose", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 
@@ -417,7 +351,7 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 
 	t.Run("ConcurrentBinaryMessageSending", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(100)
+		mockRing := NewRing(100)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()
@@ -485,7 +419,7 @@ func TestSessionMessagingWithMocks(t *testing.T) {
 func TestSessionInterfaceCompliance(t *testing.T) {
 	t.Run("SessionImplementsInterface", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", map[string]struct{}{"tag1": {}}, mockConn, mockRing)
 		defer session.Close()
@@ -611,7 +545,7 @@ func TestMessageWriting(t *testing.T) {
 func TestSessionSendBinarySpecific(t *testing.T) {
 	t.Run("SendBinaryWithBinaryData", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()
@@ -646,7 +580,7 @@ func TestSessionSendBinarySpecific(t *testing.T) {
 
 	t.Run("SendBinaryWithEmptyBody", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()
@@ -673,7 +607,7 @@ func TestSessionSendBinarySpecific(t *testing.T) {
 
 	t.Run("SendBinaryWithNilBody", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()
@@ -700,7 +634,7 @@ func TestSessionSendBinarySpecific(t *testing.T) {
 
 	t.Run("SendBinaryWithMaxSizeBody", func(t *testing.T) {
 		mockConn := NewMockConn()
-		mockRing := NewMockRingBuffer(10)
+		mockRing := NewRing(10)
 
 		session := createTestSessionWithMocks("test-session", nil, mockConn, mockRing)
 		defer session.Close()

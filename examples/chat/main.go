@@ -4,7 +4,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/heyehang/blazewave/examples/internal"
+	"github.com/heyehang/blazewave-pulse/examples/internal"
 )
 
 // ChatServer handles WebSocket chat connections using the optimized base server

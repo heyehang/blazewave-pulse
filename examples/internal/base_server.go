@@ -5,9 +5,9 @@ import (
 	"log"
 	"net/http"
 
-	blazewavepulse "heyehang/blazewave-pulse"
+	blazewavepulse "github.com/heyehang/blazewave-pulse/v2"
 
-	"github.com/heyehang/blazewave"
+	"github.com/heyehang/blazewave/v2"
 )
 
 // BaseServer provides common functionality for WebSocket servers using Template Method pattern
